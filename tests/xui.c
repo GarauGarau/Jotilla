@@ -479,8 +479,8 @@ static int cmd_ctrlkey(int argc, char **argv)
     Window win;
     KeySym symbol;
 
-    if (argc != 4) {
-        fprintf(stderr, "usage: xui ctrlkey <winid> <keysymname>\n");
+    if (argc != 4 && argc != 5) {
+        fprintf(stderr, "usage: xui ctrlkey <winid> <keysymname> [shift]\n");
         return 2;
     }
     if (parse_window(argv[2], &win) != 0) {
@@ -494,7 +494,7 @@ static int cmd_ctrlkey(int argc, char **argv)
     }
 
     focus_window(win);
-    return send_symbol(symbol, 0, 1) == 0 ? 0 : 1;
+    return send_symbol(symbol, argc == 5 && atoi(argv[4]), 1) == 0 ? 0 : 1;
 }
 
 static void usage(void)

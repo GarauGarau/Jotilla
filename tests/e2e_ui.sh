@@ -229,14 +229,28 @@ else
     fail "ctrl+e did not open an Archive window within 5s"
 fi
 
+# Exercise the registered X11 shortcuts, using a note as the initial focus.
+if line="$(wait_find 'hello ui test' 2)"; then
+    read -r _ WIN X Y W H TITLE <<<"$line"
+    "$XUI" ctrlkey "$WIN" F9 1
+    if line="$(wait_find 'Archive' 5)"; then
+        read -r _ AWIN AX AY AW AH ATITLE <<<"$line"
+        pass "global search opened the archive"
+        "$XUI" click "$AWIN" $((AX + AW - 16)) $((AY + 20))
+        wait_find_gone 'Archive' 3 || fail "could not close global search"
+    else
+        fail "global search did not open the archive"
+    fi
+fi
+
 # -------------------------------------------------------- new note
 if line="$(wait_find 'hello ui test' 2)"; then
     read -r _ WIN X Y W H TITLE <<<"${line}"
     "${XUI}" click "${WIN}" $((X + W / 2)) $((Y + H / 2))
     sleep 1.0
-    "${XUI}" ctrlkey "${WIN}" n
+    "${XUI}" ctrlkey "${WIN}" F8 1
 else
-    fail "could not focus note window for ctrl+n"
+    fail "could not focus note window for Ctrl+Shift+F8"
 fi
 
 if line="$(wait_find 'Untitled' 5)"; then
@@ -244,7 +258,7 @@ if line="$(wait_find 'Untitled' 5)"; then
     sleep 1.0
     count="$(note_txt_count)"
     if [ "${count}" -eq 1 ]; then
-        pass "ctrl+n created a second window without persisting an empty note"
+        pass "Ctrl+Shift+F8 created a second window without persisting an empty note"
     else
         fail "unexpected file count after opening a blank note (${count})"
     fi
@@ -275,7 +289,7 @@ if line="$(wait_find 'Untitled' 5)"; then
         fail "extra new-note window did not close"
     fi
 else
-    fail "ctrl+n did not open a new note window within 5s"
+    fail "Ctrl+Shift+F8 did not open a new note window within 5s"
 fi
 
 # ----------------------------------------------------------- close

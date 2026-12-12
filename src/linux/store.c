@@ -593,7 +593,7 @@ static void remember_write(Note *note, const GStatBuf *info)
     note->written_sec = info->st_mtim.tv_sec;
     note->written_nsec = info->st_mtim.tv_nsec;
     note->edited = localtime_r(&info->st_mtime, &day) ?
-        (day.tm_year + 1900) * 10000 + (day.tm_mon + 1) * 100 + day.tm_mday : note->created;
+        (guint32)((day.tm_year + 1900) * 10000 + (day.tm_mon + 1) * 100 + day.tm_mday) : note->created;
 }
 
 static gboolean text_is_blank(const char *text)

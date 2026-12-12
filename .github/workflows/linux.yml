@@ -16,13 +16,13 @@ jobs:
       - name: Install native build and test dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-3-dev libxtst-dev xvfb x11-xserver-utils cmake ninja-build dpkg-dev weston
+          sudo apt-get install -y libgtk-3-dev libxtst-dev xvfb x11-xserver-utils cmake ninja-build dpkg-dev weston at-spi2-core dbus-x11
       - name: Build native C17 app
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
           cmake --build build
       - name: Run core, RTF, X11 window and interactive tests
-        run: xvfb-run -a ctest --test-dir build --output-on-failure --timeout 100
+        run: dbus-run-session -- xvfb-run -a ctest --test-dir build --output-on-failure --timeout 100
       - name: Check the native Wayland backend
         run: |
           export XDG_RUNTIME_DIR="$(mktemp -d)"
