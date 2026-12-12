@@ -365,6 +365,12 @@ int main(void) { @autoreleasepool {
     answerAlert(@"Save",^(NSWindow *w){ NSDatePicker *date=(NSDatePicker *)findView(w.contentView,NSDatePicker.class); date.dateValue=[[[NSCalendar alloc] initWithCalendarIdentifier:NSCalendarIdentifierGregorian] dateFromComponents:({ NSDateComponents *c=[NSDateComponents new]; c.year=2028;c.month=2;c.day=29;c; })]; });
     [note showAtPointer:NO activate:YES]; check([NSApp.mainMenu performKeyEquivalent:key(note.window,@"d",2,NSEventModifierFlagCommand)],"Command D opens date picker"); check(note.record.day==20280229,"day picker assigns leap day"); check([note flush:&error],"calendar date saves");
     [app browse:nil]; [browser toggleCalendar:nil]; pump(0.1); JNCalendar *calendar=[browser valueForKey:@"calendar"]; calendar.year=2028; check(calendar.accessibilityChildren.count==366,"calendar exposes every leap-year day to accessibility"); capture(browser.window.contentView,@"calendar.png");
+    NSSegmentedControl *source=[browser valueForKey:@"dateSource"];
+    check(!source.hidden && [calendar.counts[@20280229] integerValue]==1,"assigned day is the default calendar source");
+    source.selectedSegment=1; [source sendAction:source.action to:source.target];
+    check([calendar.counts[@(note.record.editedDay)] integerValue]==1 && note.record.day==20280229,"edited day is independent from assignment");
+    source.selectedSegment=0; [source sendAction:source.action to:source.target];
+    check([calendar.counts[@20280229] integerValue]==1,"returning to assigned days keeps the original association");
     for(NSInteger day=20280101;day<=20281231;day=date_shift((unsigned)day,1)) check(NSContainsRect(calendar.bounds,[calendar cell:(unsigned)day]),"every calendar day stays in its view");
     calendar.selected=20280228; [calendar moveSelection:1]; check(calendar.selected==20280229,"calendar keyboard navigation handles leap day"); [calendar moveSelection:1]; check(calendar.selected==20280301,"calendar crosses month");
     for(NSInteger width=660;width<=1200;width+=180) { [browser.window setContentSize:NSMakeSize(width,480)]; pump(0.02); NSScrollView *scroll=[browser valueForKey:@"calendarScroll"]; check(NSContainsRect(browser.window.contentView.bounds,scroll.frame),"calendar fits resized browser"); }

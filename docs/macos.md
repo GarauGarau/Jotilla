@@ -10,7 +10,7 @@ on both Apple Silicon and Intel with macOS 15 in GitHub Actions. Installed-login
 sessions, physical display changes and clean-machine installation still need
 manual release validation.
 
-[Download the universal Mac app and installer](https://github.com/GarauGarau/Jotilla/releases/tag/v1.10.0).
+[Download the universal Mac app and installer](https://github.com/GarauGarau/Jotilla/releases/tag/v1.11.0).
 
 ## Build on a Mac
 
@@ -148,8 +148,14 @@ coordinates. Note state, palette indices, tags and calendar dates are shared.
 
 ## Native controls
 
-Global new note: **Control+Option+Command+N**; **Control+Option+plus** is also
-registered. Inside the app: **Command+N** new note, **Command+E** explorer,
+Use **Control+Option+Command+N** to create a note at the pointer or
+**Control+Option+Command+F** to search all notes from any app.
+The calendar's **Assigned** view shows your chosen dates. **Edited** uses the
+local day of the last title or body save, including the first save. A change to
+tags, formatting or position preserves that date. External text drops copy by
+default when the source offers copying.
+
+Inside the app, use **Command+N** for a new note, **Command+E** for the explorer,
 **Command+F** search, **Command+R** reload, **Command+T** tags, **Command+D** day,
 **Command+P** color wheel and **Command+S** save. F5 also reloads from the editor
 and archive. Standard Command shortcuts handle clipboard and undo.
@@ -199,7 +205,7 @@ in the validation report; automated tests are not a substitute for those runs.
 
 The `macos` branch is published on the public repository and tracks
 `origin/macos`. The default `windows` branch contains the Windows version. The
-`v1.10.0` release provides the universal portable app, PKG installer and
+`v1.11.0` release provides the universal portable app, PKG installer and
 SHA-256 checksums built from the tagged commit.
 
 Clone it directly:

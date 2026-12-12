@@ -98,7 +98,7 @@
     JNCards *_cards;
     NSScrollView *_scroll,*_sidebarScroll,*_calendarScroll;
     NSTableView *_sidebar;
-    NSSegmentedControl *_modes;
+    NSSegmentedControl *_modes,*_dateSource;
     NSButton *_archiveButton,*_calendarButton,*_openButton,*_trashButton,*_previousYear,*_nextYear,*_today;
     NSTextField *_status,*_year;
     JNCalendar *_calendar;
@@ -127,6 +127,8 @@
     _previewCache=[NSCache new]; _previewCache.countLimit=256; _previewCache.totalCostLimit=1024*1024; _pendingPreviews=[NSMutableSet set];
     _search=[[NSSearchField alloc] initWithFrame:NSZeroRect]; _search.placeholderString=@"Search notes, #tags, \"phrases\", -#"; _search.delegate=self; _search.drawsBackground=YES; _search.backgroundColor=NSColor.whiteColor; [content addSubview:_search];
     _modes=[NSSegmentedControl segmentedControlWithLabels:@[@"Dates",@"Tags"] trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(sidebarMode:)]; _modes.selectedSegment=0; [content addSubview:_modes];
+    _dateSource=[NSSegmentedControl segmentedControlWithLabels:@[@"Assigned",@"Edited"] trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(changeDateSource:)];
+    _dateSource.selectedSegment=0; [_dateSource setAccessibilityLabel:@"Calendar dates"]; [content addSubview:_dateSource];
     _archiveButton=[NSButton buttonWithTitle:@"Archive…" target:app action:@selector(chooseArchive:)]; [content addSubview:_archiveButton];
     _calendarButton=[NSButton buttonWithImage:[[NSImage imageWithSystemSymbolName:@"calendar" accessibilityDescription:@"Calendar"] imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:16 weight:NSFontWeightMedium]] target:self action:@selector(toggleCalendar:)];
     _calendarButton.title=@""; _calendarButton.buttonType=NSButtonTypePushOnPushOff; _calendarButton.imagePosition=NSImageOnly;
@@ -155,7 +157,7 @@
 }
 - (void)layoutViews {
     NSSize size=self.window.contentView.bounds.size; CGFloat w=size.width,h=size.height,sidebar=176;
-    _modes.frame=NSMakeRect(10,h-39,sidebar,28); _search.frame=NSMakeRect(_calendarVisible?10:sidebar+20,h-39,w-(_calendarVisible?150:sidebar+160),28);
+    _dateSource.frame=_modes.frame=NSMakeRect(10,h-39,sidebar,28); _search.frame=NSMakeRect(sidebar+20,h-39,w-sidebar-160,28);
     _archiveButton.frame=NSMakeRect(w-132,h-40,88,30); _calendarButton.frame=NSMakeRect(w-39,h-40,30,30);
     _sidebarScroll.frame=NSMakeRect(10,40,sidebar,h-88); _sidebar.tableColumns.firstObject.width=sidebar;
     _scroll.frame=NSMakeRect(sidebar+20,40,w-sidebar-30,h-88);
@@ -167,7 +169,7 @@
     _previousYear.frame=NSMakeRect(w/2-104,h-78,32,28); _year.frame=NSMakeRect(w/2-68,h-76,82,24); _nextYear.frame=NSMakeRect(w/2+18,h-78,32,28); _today.frame=NSMakeRect(w/2+58,h-78,70,28);
     _status.frame=NSMakeRect(14,12,w-200,18); _openButton.frame=NSMakeRect(w-178,6,78,28); _trashButton.frame=NSMakeRect(w-94,6,84,28);
     _sidebarScroll.hidden=_modes.hidden=_scroll.hidden=_calendarVisible;
-    _calendarScroll.hidden=_year.hidden=_previousYear.hidden=_nextYear.hidden=_today.hidden=!_calendarVisible;
+    _dateSource.hidden=_calendarScroll.hidden=_year.hidden=_previousYear.hidden=_nextYear.hidden=_today.hidden=!_calendarVisible;
     _openButton.hidden=_trashButton.hidden=_calendarVisible;
 }
 - (void)dealloc { [_queue cancelAllOperations]; [_previewQueue cancelAllOperations]; [_debounce invalidate]; }
@@ -178,7 +180,10 @@
 - (void)showNotes { if(_calendarVisible) [self toggleCalendar:nil]; }
 - (BOOL)windowShouldClose:(NSWindow *)sender { [self closeDay]; [sender orderOut:nil]; [_queue cancelAllOperations]; [_previewQueue cancelAllOperations]; [_pendingPreviews removeAllObjects]; ++_generation; _needsRefresh=YES; return NO; }
 - (void)windowDidMiniaturize:(NSNotification *)notification { (void)notification; [self windowShouldClose:self.window]; }
-- (void)focusSearch { [self showNotes]; _sidebarFilter=nil; [self showWindow:nil]; [self.window makeFirstResponder:_search]; [_search selectText:nil]; }
+- (void)focusSearch {
+    if (_sidebarFilter.length) { _sidebarFilter=nil; _needsRefresh=YES; }
+    [self showNotes]; [self showWindow:nil]; [self.window makeFirstResponder:_search]; [_search selectText:nil];
+}
 - (void)invalidate { ++_cacheEpoch; [_previewQueue cancelAllOperations]; [_pendingPreviews removeAllObjects]; [_previewCache removeAllObjects]; [self refresh]; }
 - (void)controlTextDidChange:(NSNotification *)notification {
     if(notification.object!=_search) return; [_debounce invalidate]; __weak JNBrowser *weakSelf=self;
@@ -206,7 +211,19 @@
     if(selected==NSNotFound) { selected=0; _sidebarFilter=nil; } [_sidebar selectRowIndexes:[NSIndexSet indexSetWithIndex:selected] byExtendingSelection:NO]; _rebuilding=NO;
 }
 - (NSDictionary *)entryForRecord:(JNRecord *)r {
-    return @{@"id":r.identifier,@"tags":r.tags,@"day":@(r.day),@"created":@(r.createdDay),@"title":r.title,@"titled":@([r.settings[@"has_title"] boolValue]),@"palette":r.settings[@"palette"] ?: @"0",@"color":r.settings[@"color"] ?: @"0",@"cache":[NSString stringWithFormat:@"%lu:%@:%lu",(unsigned long)_cacheEpoch,r.identifier,(unsigned long)r.revision]};
+    return @{@"id":r.identifier,@"tags":r.tags,@"day":@(r.day),@"edited":@(r.editedDay),@"created":@(r.createdDay),@"title":r.title,@"titled":@([r.settings[@"has_title"] boolValue]),@"palette":r.settings[@"palette"] ?: @"0",@"color":r.settings[@"color"] ?: @"0",@"cache":[NSString stringWithFormat:@"%lu:%@:%lu",(unsigned long)_cacheEpoch,r.identifier,(unsigned long)r.revision]};
+}
+- (NSString *)dateKey { return _dateSource.selectedSegment==1 ? @"edited" : @"day"; }
+- (void)changeDateSource:(id)sender {
+    (void)sender;
+    if (_dayPopover.shown) [self closeDay];
+    NSString *key=[self dateKey];
+    NSMutableDictionary *counts=[NSMutableDictionary dictionary];
+    for (NSDictionary *entry in _results) {
+        NSNumber *day=entry[key];
+        if (day.unsignedIntegerValue) counts[day]=@([counts[day] unsignedIntegerValue]+1);
+    }
+    _calendar.counts=counts;
 }
 - (void)recordChanged:(JNRecord *)record {
     if(!self.window.visible) { _needsRefresh=YES; return; }
@@ -214,8 +231,9 @@
     if(!record.persisted || !index || _search.stringValue.length || _sidebarFilter.length || ![_results[index.unsignedIntegerValue][@"tags"] isEqual:record.tags]) { [self refresh]; return; }
     NSDictionary *previous=_results[index.unsignedIntegerValue], *entry=[self entryForRecord:record];
     _results[index.unsignedIntegerValue]=entry; _filtered=_results;
-    if(![previous[@"day"] isEqual:entry[@"day"]]) {
-        NSMutableDictionary *counts=[_calendar.counts mutableCopy]; NSNumber *old=previous[@"day"], *day=entry[@"day"];
+    NSString *key=[self dateKey];
+    if(![previous[key] isEqual:entry[key]]) {
+        NSMutableDictionary *counts=[_calendar.counts mutableCopy]; NSNumber *old=previous[key], *day=entry[key];
         if(old.unsignedIntegerValue) { NSUInteger count=[counts[old] unsignedIntegerValue]; if(count<=1) [counts removeObjectForKey:old]; else counts[old]=@(count-1); }
         if(day.unsignedIntegerValue) counts[day]=@([counts[day] unsignedIntegerValue]+1); _calendar.counts=counts;
         if(_dayPopover.shown) [self closeDay];
@@ -260,9 +278,7 @@
     NSMutableSet *selection=[NSMutableSet set]; for(NSIndexPath *index in _cards.selectionIndexPaths) if(index.item<(NSInteger)_results.count) [selection addObject:_results[index.item][@"id"]];
     _results=[_filtered mutableCopy]; NSMutableDictionary *indices=[NSMutableDictionary dictionaryWithCapacity:_results.count];
     [_results enumerateObjectsUsingBlock:^(NSDictionary *entry,NSUInteger i,BOOL *stop) { (void)stop; indices[entry[@"id"]]=@(i); }]; _recordIndices=indices;
-    NSMutableDictionary *counts=[NSMutableDictionary dictionary];
-    for(NSDictionary *entry in _results) if([entry[@"day"] unsignedIntegerValue]) counts[entry[@"day"]]=@([counts[entry[@"day"]] unsignedIntegerValue]+1);
-    _calendar.counts=counts; [_cards reloadData]; NSMutableSet *paths=[NSMutableSet set];
+    [self changeDateSource:nil]; [_cards reloadData]; NSMutableSet *paths=[NSMutableSet set];
     [_results enumerateObjectsUsingBlock:^(NSDictionary *entry,NSUInteger i,BOOL *stop) { (void)stop; if([selection containsObject:entry[@"id"]]) [paths addObject:[NSIndexPath indexPathForItem:i inSection:0]]; }]; _cards.selectionIndexPaths=paths;
     _status.stringValue=_results.count ? [NSString stringWithFormat:@"%lu %@",(unsigned long)_results.count,_results.count==1?@"note":@"notes"] : @"No matching notes"; [self layoutViews];
 }
@@ -299,7 +315,8 @@
 - (void)yearStep:(NSButton *)sender { _year.integerValue=_calendar.year+sender.tag; [self changeYear:nil]; }
 - (void)today:(id)sender { (void)sender; NSDateComponents *c=[[[NSCalendar alloc] initWithCalendarIdentifier:NSCalendarIdentifierGregorian] components:NSCalendarUnitYear|NSCalendarUnitMonth|NSCalendarUnitDay fromDate:NSDate.date]; _calendar.year=c.year; _year.stringValue=[NSString stringWithFormat:@"%ld",(long)c.year]; _calendar.selected=(NSUInteger)(c.year*10000+c.month*100+c.day); [_calendar scrollRectToVisible:[_calendar cell:(unsigned)_calendar.selected]]; }
 - (void)chooseDay:(NSUInteger)day rect:(NSRect)rect {
-    [self closeDay]; NSMutableArray *items=[NSMutableArray array]; for(NSDictionary *entry in _results) if([entry[@"day"] unsignedIntegerValue]==day) [items addObject:entry];
+    [self closeDay]; NSString *key=[self dateKey];
+    NSMutableArray *items=[NSMutableArray array]; for(NSDictionary *entry in _results) if([entry[key] unsignedIntegerValue]==day) [items addObject:entry];
     if(items.count==1) { [self.app openRecord:_records[items[0][@"id"]] activate:YES]; return; } if(!items.count) return; _dayItems=items;
     NSViewController *controller=[NSViewController new]; NSScrollView *scroll=[[NSScrollView alloc] initWithFrame:NSMakeRect(0,0,300,MIN(300,items.count*28+8))]; scroll.hasVerticalScroller=YES;
     _dayTable=[[JNDayTable alloc] initWithFrame:scroll.bounds]; _dayTable.browser=self; _dayTable.headerView=nil; _dayTable.rowHeight=28; _dayTable.delegate=self; _dayTable.dataSource=self; _dayTable.target=self; _dayTable.doubleAction=@selector(openSelected:);

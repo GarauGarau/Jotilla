@@ -20,14 +20,19 @@ static NSImage *statusIcon(void) {
 }
 
 static OSStatus hotkey(EventHandlerCallRef handler, EventRef event, void *context) {
-    (void)handler; (void)event;
+    EventHotKeyID key;
+    if (GetEventParameter(event,kEventParamDirectObject,typeEventHotKeyID,NULL,sizeof(key),NULL,&key)!=noErr ||
+        key.signature!=0x4a6f746c) return CallNextEventHandler(handler,event);
     JNApp *app = (__bridge JNApp *)context;
-    [app newNote:@"pointer"]; return noErr;
+    if (key.id==1) [app newNote:@"pointer"];
+    else if (key.id==2) [app search:nil];
+    else return CallNextEventHandler(handler,event);
+    return noErr;
 }
 @implementation JNApp {
     NSStatusItem *_status;
     JNBrowser *_browser;
-    EventHotKeyRef _hotkey, _hotkeyPlus, _hotkeyShiftPlus;
+    EventHotKeyRef _hotkey, _searchHotkey;
     EventHandlerRef _handler;
     BOOL _launched, _quitting;
     NSURL *_configuration;
@@ -112,10 +117,11 @@ static OSStatus hotkey(EventHandlerCallRef handler, EventRef event, void *contex
     [self installMenu];
     EventTypeSpec spec={kEventClassKeyboard,kEventHotKeyPressed};
     OSStatus status=InstallEventHandler(GetApplicationEventTarget(),hotkey,1,&spec,(__bridge void *)self,&_handler);
-    if (status==noErr) status=RegisterEventHotKey(kVK_ANSI_N,controlKey|optionKey|cmdKey,(EventHotKeyID){0x4a6f746c,1},GetApplicationEventTarget(),0,&_hotkey);
-    RegisterEventHotKey(kVK_ANSI_Equal,controlKey|optionKey,(EventHotKeyID){0x4a6f746c,2},GetApplicationEventTarget(),0,&_hotkeyPlus);
-    RegisterEventHotKey(kVK_ANSI_Equal,controlKey|optionKey|shiftKey,(EventHotKeyID){0x4a6f746c,3},GetApplicationEventTarget(),0,&_hotkeyShiftPlus);
-    if (status!=noErr) NSLog(@"Jotilla: global shortcut unavailable (%d); use the menu bar item.",(int)status);
+    if (status==noErr) {
+        RegisterEventHotKey(kVK_ANSI_N,controlKey|optionKey|cmdKey,(EventHotKeyID){0x4a6f746c,1},GetApplicationEventTarget(),0,&_hotkey);
+        RegisterEventHotKey(kVK_ANSI_F,controlKey|optionKey|cmdKey,(EventHotKeyID){0x4a6f746c,2},GetApplicationEventTarget(),0,&_searchHotkey);
+    }
+    if (!_hotkey || !_searchHotkey) NSLog(@"Jotilla: a global shortcut is unavailable. Use the menu bar item.");
     /* Restoring an existing session never activates the app or creates a note. */
     [self restore]; _launched=YES;
     if (!self.store.records.count && !self.startup) [self newNote:nil];
@@ -156,7 +162,7 @@ static OSStatus hotkey(EventHandlerCallRef handler, EventRef event, void *contex
     _status=[NSStatusBar.systemStatusBar statusItemWithLength:NSSquareStatusItemLength];
     _status.autosaveName=@"JotilaMenuBar"; _status.visible=YES; /* Stable menu-bar position preference. */
     _status.button.title=@""; _status.button.image=statusIcon(); _status.button.imagePosition=NSImageOnly;
-    _status.button.toolTip=@"Jotilla — last note; double-click for explorer"; [_status.button setAccessibilityLabel:@"Jotilla notes"];
+    _status.button.toolTip=@"Jotilla — last note, double-click for explorer\n⌃⌥⌘N New note   ⌃⌥⌘F Search"; [_status.button setAccessibilityLabel:@"Jotilla notes"];
     NSMenu *tray=[file copy]; [tray addItem:NSMenuItem.separatorItem]; [tray addItemWithTitle:@"Quit Jotilla" action:@selector(terminate:) keyEquivalent:@"q"]; _tray=tray;
     _status.button.target=self; _status.button.action=@selector(statusClicked:); [_status.button sendActionOn:NSEventMaskLeftMouseUp|NSEventMaskRightMouseUp];
 }
@@ -320,8 +326,7 @@ static OSStatus hotkey(EventHandlerCallRef handler, EventRef event, void *contex
 - (void)applicationWillTerminate:(NSNotification *)notification {
     (void)notification; (void)_quitting;
     if (_hotkey) UnregisterEventHotKey(_hotkey);
-    if (_hotkeyPlus) UnregisterEventHotKey(_hotkeyPlus);
-    if (_hotkeyShiftPlus) UnregisterEventHotKey(_hotkeyShiftPlus);
+    if (_searchHotkey) UnregisterEventHotKey(_searchHotkey);
     if (_handler) RemoveEventHandler(_handler);
     [NSNotificationCenter.defaultCenter removeObserver:self];
 }

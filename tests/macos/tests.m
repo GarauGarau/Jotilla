@@ -73,6 +73,9 @@ int main(void) {
         note.settings[@"unknown_future_key"]=@"preserved"; note.settings[@"open"]=@"1";
         NSAttributedString *text=rich(@"First line\n☐ task\nGrüße 🌿\n");
         require([store save:note text:text error:&error],"save rich note");
+        require([note.identifier hasPrefix:@"note-"] && note.editedDay==note.createdDay,"new TXT uses a portable name and its first edit day");
+        NSDate *past=[NSDate dateWithTimeIntervalSince1970:1078056000];
+        require([NSFileManager.defaultManager setAttributes:@{NSFileModificationDate:past} ofItemAtPath:[store URLFor:note extension:@"txt"].path error:&error],"backdate a TXT without changing the assignment");
         NSString *plain=[NSString stringWithContentsOfURL:[store URLFor:note extension:@"txt"] encoding:NSUTF8StringEncoding error:&error];
         require([plain hasPrefix:@"#Caffè 🌿\r\nFirst line\r\n"],"Windows title and CRLF encoding");
         NSData *metadata=[NSData dataWithContentsOfURL:[root URLByAppendingPathComponent:@"notes.ini"]];
@@ -87,6 +90,7 @@ int main(void) {
         struct stat before, after;
         require(!stat([store URLFor:note extension:@"txt"].fileSystemRepresentation,&before),"stat TXT before formatting save");
         require([store save:note text:rich(loaded.string) writeText:NO writeRich:YES error:&error],"format-only save");
+        require(note.editedDay==20040229 && note.day==20280229,"reload and formatting keep the last local text date");
         require(!stat([store URLFor:note extension:@"txt"].fileSystemRepresentation,&after) && before.st_ino==after.st_ino && before.st_mtimespec.tv_sec==after.st_mtimespec.tv_sec && before.st_mtimespec.tv_nsec==after.st_mtimespec.tv_nsec,"format-only save leaves TXT untouched");
         require(JNWrite([@"external replacement" dataUsingEncoding:NSUTF8StringEncoding],[store URLFor:note extension:@"txt"],&error),"simulate external TXT replacement");
         require(![store save:note text:text error:&error],"stale editor cannot overwrite external TXT"); error=nil;

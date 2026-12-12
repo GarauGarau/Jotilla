@@ -11,7 +11,7 @@ FOUNDATION_EXPORT NSString * _Nullable JNNormalizeTags(NSString *text, NSError *
 @property(nonatomic, copy) NSString *title;
 @property(nonatomic, copy) NSString *tags;
 @property(nonatomic) NSUInteger day;
-@property(nonatomic) NSUInteger createdDay, revision;
+@property(nonatomic) NSUInteger createdDay, editedDay, revision;
 @property(nonatomic) BOOL persisted;
 @property(nonatomic, strong) NSMutableDictionary<NSString *, NSString *> *settings;
 @end

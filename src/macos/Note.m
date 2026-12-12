@@ -104,6 +104,20 @@ NSRect JNConstrainFrame(NSRect frame, NSRect visible) {
 @property(nonatomic) BOOL pasting, pasteOverflow;
 @end
 @implementation JNText { CGFloat _wheelAmount, _pinchAmount; NSRange _lastSelection; }
+/* Negotiate a copy before the source decides whether to delete its text.
+   Keep AppKit's own insertion feedback, internal drags and explicit moves. */
+- (NSDragOperation)operationForDrag:(id<NSDraggingInfo>)sender proposed:(NSDragOperation)operation {
+    if (operation!=NSDragOperationNone && sender.draggingSource!=self &&
+        (sender.draggingSourceOperationMask & NSDragOperationCopy) &&
+        !(NSEvent.modifierFlags & NSEventModifierFlagCommand)) return NSDragOperationCopy;
+    return operation;
+}
+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender {
+    return [self operationForDrag:sender proposed:[super draggingEntered:sender]];
+}
+- (NSDragOperation)draggingUpdated:(id<NSDraggingInfo>)sender {
+    return [self operationForDrag:sender proposed:[super draggingUpdated:sender]];
+}
 - (void)rightMouseDown:(NSEvent *)event { [self.note showPalette:event]; }
 - (void)keyDown:(NSEvent *)event {
     if(event.keyCode==36 || event.keyCode==76) {

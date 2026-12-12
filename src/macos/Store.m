@@ -111,12 +111,14 @@ NSString *JNNormalizeTags(NSString *text, NSError **error) {
     return [[[names allObjects] sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@";"];
 }
 
+static NSUInteger localDay(NSCalendar *calendar, NSDate *date) {
+    NSDateComponents *c=[calendar components:NSCalendarUnitYear|NSCalendarUnitMonth|NSCalendarUnitDay fromDate:date];
+    return (NSUInteger)(c.year*10000+c.month*100+c.day);
+}
+
 @implementation JNRecord
 - (instancetype)init {
     if ((self = [super init])) {
-        _identifier = NSUUID.UUID.UUIDString.lowercaseString;
-        NSDateComponents *today=[[[NSCalendar alloc] initWithCalendarIdentifier:NSCalendarIdentifierGregorian] components:NSCalendarUnitYear|NSCalendarUnitMonth|NSCalendarUnitDay fromDate:NSDate.date];
-        _createdDay=(NSUInteger)(today.year*10000+today.month*100+today.day);
         _title = @""; _tags = @""; _settings = [NSMutableDictionary dictionary];
     }
     return self;
@@ -193,9 +195,10 @@ NSString *JNNormalizeTags(NSString *text, NSError **error) {
         }
     }];
     NSArray<NSURL *> *files = [NSFileManager.defaultManager contentsOfDirectoryAtURL:_directory
-        includingPropertiesForKeys:@[NSURLIsRegularFileKey, NSURLIsSymbolicLinkKey, NSURLCreationDateKey, NSURLFileSizeKey] options:NSDirectoryEnumerationSkipsHiddenFiles error:error];
+        includingPropertiesForKeys:@[NSURLIsRegularFileKey, NSURLIsSymbolicLinkKey, NSURLCreationDateKey, NSURLContentModificationDateKey, NSURLFileSizeKey] options:NSDirectoryEnumerationSkipsHiddenFiles error:error];
     if (!files) return NO;
     NSMutableArray *items = [NSMutableArray array];
+    NSCalendar *calendar=[[NSCalendar alloc] initWithCalendarIdentifier:NSCalendarIdentifierGregorian];
     for (NSURL *file in files) {
         if (![file.pathExtension.lowercaseString isEqual:@"txt"]) continue;
         NSNumber *regular, *symlink;
@@ -210,11 +213,21 @@ NSString *JNNormalizeTags(NSString *text, NSError **error) {
         JNRecord *record = [JNRecord new]; record.identifier = identifier; record.persisted=YES;
         record.settings = sections[identifier.lowercaseString] ?: [NSMutableDictionary dictionary];
         sections[identifier.lowercaseString] = record.settings;
-        unsigned idDay=identifier.length>=8 ? (unsigned)[[identifier substringToIndex:8] integerValue] : 0;
+        unsigned y,m,d,idDay=0;
+        if (([identifier hasPrefix:@"note-"] || [identifier hasPrefix:@"nota-"]) &&
+            sscanf(identifier.UTF8String+5,"%4u-%2u-%2u",&y,&m,&d)==3 && y<=9999 && m<=12 && d<=31)
+            idDay=y*10000+m*100+d;
+        else if (identifier.length>=8) idDay=(unsigned)[[identifier substringToIndex:8] integerValue];
         if(date_valid(idDay)) record.createdDay=idDay;
-        else { NSDate *created; if([file getResourceValue:&created forKey:NSURLCreationDateKey error:NULL] && created) {
-            NSDateComponents *c=[[[NSCalendar alloc] initWithCalendarIdentifier:NSCalendarIdentifierGregorian] components:NSCalendarUnitYear|NSCalendarUnitMonth|NSCalendarUnitDay fromDate:created]; record.createdDay=(NSUInteger)(c.year*10000+c.month*100+c.day);
-        } }
+        else {
+            NSDate *created=nil;
+            if ([file getResourceValue:&created forKey:NSURLCreationDateKey error:NULL] && created)
+                record.createdDay=localDay(calendar,created);
+        }
+        NSDate *edited=nil;
+        [file getResourceValue:&edited forKey:NSURLContentModificationDateKey error:NULL];
+        record.editedDay=edited ? localDay(calendar,edited) : record.createdDay;
+        if (!record.createdDay) record.createdDay=record.editedDay;
         record.tags = record.settings[@"tags"] ?: @"";
         unsigned day = (unsigned)[record.settings[@"calendar_date"] integerValue];
         record.day = date_valid(day) ? day : 0;
@@ -228,7 +241,13 @@ NSString *JNNormalizeTags(NSString *text, NSError **error) {
     return YES;
 }
 - (JNRecord *)newRecord {
-    return [JNRecord new];
+    JNRecord *record=[JNRecord new];
+    NSCalendar *calendar=[[NSCalendar alloc] initWithCalendarIdentifier:NSCalendarIdentifierGregorian];
+    NSDateComponents *c=[calendar components:NSCalendarUnitYear|NSCalendarUnitMonth|NSCalendarUnitDay|NSCalendarUnitHour|NSCalendarUnitMinute|NSCalendarUnitSecond fromDate:NSDate.date];
+    record.createdDay=(NSUInteger)(c.year*10000+c.month*100+c.day);
+    record.identifier=[NSString stringWithFormat:@"note-%04ld-%02ld-%02ld_%02ld-%02ld-%02ld-%@",
+        (long)c.year,(long)c.month,(long)c.day,(long)c.hour,(long)c.minute,(long)c.second,NSUUID.UUID.UUIDString.lowercaseString];
+    return record;
 }
 - (NSAttributedString *)read:(JNRecord *)record error:(NSError **)error {
     NSURL *url = [self URLFor:record extension:@"txt"];
@@ -320,8 +339,12 @@ NSString *JNNormalizeTags(NSString *text, NSError **error) {
        with authoritative TXT before applying formatting. */
     if ((writeRich && !JNWrite(rich, [self URLFor:record extension:@"rtf"], error)) ||
         (writeText && !JNWrite(utf8, url, error))) return NO;
-    _versions[record.identifier] = version(url); record.persisted=YES; if(writeText) ++record.revision;
-    if (![_items containsObject:record]) [_items addObject:record];
+    _versions[record.identifier] = version(url); record.persisted=YES;
+    if(writeText) {
+        ++record.revision;
+        record.editedDay=localDay([[NSCalendar alloc] initWithCalendarIdentifier:NSCalendarIdentifierGregorian],NSDate.date);
+    }
+    if (fresh) [_items insertObject:record atIndex:0];
     _sections[record.identifier.lowercaseString] = record.settings;
     record.settings[@"has_title"] = record.title.length ? @"1" : @"0";
     record.settings[@"tags"] = record.tags;
