@@ -1945,10 +1945,9 @@ int main(int argc, char **argv) {
     tray_checks();
     first = new_note();
     require(first != NULL, "create first note");
-    require(RegisterHotKey(controller, 1, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,
-                           (UINT)(VkKeyScanW(L'+') & 0xff)) ||
+    require(RegisterHotKey(controller, HOTKEY_NEW, HOTKEY_MODS, VK_F8) ||
             (GetLastError() == ERROR_HOTKEY_ALREADY_REGISTERED &&
-             RegisterHotKey(controller, 1, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_F24)),
+             RegisterHotKey(controller, HOTKEY_NEW, HOTKEY_MODS, VK_F24)),
             "register creation hotkey without interrupting a running app");
     SendMessageW(controller, WM_HOTKEY, 1, 0);
     second = notes;

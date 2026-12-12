@@ -35,6 +35,8 @@
 #define NEW_NOTE_MESSAGE (WM_APP + 2)
 #define NOTE_DATE_MESSAGE (WM_APP + 3)
 #define EXIT_COMMAND 1
+enum { HOTKEY_NEW = 1, HOTKEY_NUMPAD, HOTKEY_SEARCH };
+#define HOTKEY_MODS (MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT)
 #define NOTE_WIDTH 300
 #define NOTE_HEIGHT 240
 #define MIN_WIDTH 160
@@ -438,7 +440,8 @@ static BOOL note_has_content(const Note *note) {
 
 static BOOL save_note(Note *note) {
     BOOL previous_failure = note->save_failed;
-    BOOL changed = (note->dirty & DIRTY_TEXT) || note->tags_dirty || previous_failure ||
+    BOOL text_changed = (note->dirty & DIRTY_TEXT) != 0;
+    BOOL changed = text_changed || note->tags_dirty || previous_failure ||
         (note->layout_saved && (note->saved_layout[LAYOUT_PALETTE] != note->palette ||
                                note->saved_layout[LAYOUT_COLOR] != note->color));
     BOOL tags_changed = note->tags_dirty || !note->persisted || previous_failure;
@@ -452,12 +455,16 @@ static BOOL save_note(Note *note) {
         }
     } else {
         ok = save_text(note);
+        text_changed = ok && text_changed;
         if (ok) ok = save_layout(note, TRUE);
         if (ok && note->tags_dirty) {
             ok = tags_write(state_path, note->id, note->tags);
             if (ok) note->tags_dirty = FALSE;
         }
-        if (ok && changed) archive_changed(note->id, TRUE, tags_changed);
+        /* TXT may commit even if the metadata write needs a retry. */
+        if ((ok && changed) || text_changed)
+            archive_changed(note->id, TRUE, (tags_changed ? ARCHIVE_TAGS_CHANGED : 0) |
+                          (text_changed ? ARCHIVE_TEXT_CHANGED : 0));
     }
     note->save_failed = !ok;
     if (ok) KillTimer(note->window, SAVE_TIMER);
@@ -1109,7 +1116,7 @@ static LRESULT CALLBACK edit_proc(HWND window, UINT message, WPARAM wparam, LPAR
         }
         if (wparam == 'A') { SendMessageW(window, EM_SETSEL, 0, -1); return 0; }
     }
-    if (message == WM_CHAR && GetKeyState(VK_CONTROL) < 0 &&
+    if (message == WM_CHAR && GetKeyState(VK_CONTROL) < 0 && GetKeyState(VK_MENU) >= 0 &&
         (wparam == 2 || wparam == 5 || wparam == 9 || wparam == 20 || wparam == 21 || wparam == 25 || wparam == 26 ||
          wparam == L'+' || wparam == L'-' || wparam == L'=' || wparam == 31 || wparam == 29 ||
          (wparam == 6 && GetKeyState(VK_SHIFT) < 0) ||
@@ -1596,7 +1603,7 @@ static LRESULT CALLBACK note_proc(HWND window, UINT message, WPARAM wparam, LPAR
         if (wparam == 'T' && GetKeyState(VK_CONTROL) < 0 && GetKeyState(VK_MENU) >= 0) {
             note_command(note, CMD_TAGS); return 0;
         }
-        if (wparam == 'F' && GetKeyState(VK_CONTROL) < 0 && GetKeyState(VK_SHIFT) < 0) {
+        if (wparam == 'F' && GetKeyState(VK_CONTROL) < 0 && GetKeyState(VK_MENU) >= 0 && GetKeyState(VK_SHIFT) < 0) {
             browse_notes(); archive_search(); return 0;
         }
         break;
@@ -1991,7 +1998,7 @@ static void tray(BOOL add) {
     data.cbSize = sizeof(data); data.hWnd = controller; data.uID = 1;
     data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     data.uCallbackMessage = TRAY_MESSAGE; data.hIcon = app_icon ? app_icon : LoadIconW(NULL, IDI_APPLICATION);
-    wcscpy_s(data.szTip, 128, L"Jotilla - last note; double-click for explorer; Ctrl+Alt++ for new note");
+    wcscpy_s(data.szTip, 128, L"Jotilla - last note; double-click for explorer\nCtrl+Shift+F8 New note  |  Ctrl+Shift+F9 Search");
     Shell_NotifyIconW(add ? NIM_ADD : NIM_DELETE, &data);
 }
 
@@ -2193,6 +2200,11 @@ static LRESULT CALLBACK controller_proc(HWND window, UINT message, WPARAM wparam
     switch (message) {
     case WM_HOTKEY: {
         POINT point;
+        if (wparam == HOTKEY_SEARCH) {
+            if (browse_notes()) archive_search();
+            return 0;
+        }
+        if (wparam != HOTKEY_NEW && wparam != HOTKEY_NUMPAD) return 0;
         if (!GetCursorPos(&point) || !new_note_at(&point))
             report_error(NULL, L"A new note could not be created at the pointer. Check the notes folder.");
         return 0;
@@ -2227,12 +2239,14 @@ static LRESULT CALLBACK controller_proc(HWND window, UINT message, WPARAM wparam
             if (!menu) return 0;
             GetCursorPos(&point);
             AppendMenuW(menu, MF_STRING, CMD_BROWSE, L"Browse notes");
-            AppendMenuW(menu, MF_STRING, NEW_NOTE_MESSAGE, L"New note");
+            AppendMenuW(menu, MF_STRING, NEW_NOTE_MESSAGE, L"New note\tCtrl+Shift+F8");
+            AppendMenuW(menu, MF_STRING, HOTKEY_SEARCH, L"Search notes\tCtrl+Shift+F9");
             AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
             AppendMenuW(menu, MF_STRING, EXIT_COMMAND, L"Exit");
             SetForegroundWindow(window);
             command = (UINT)TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, point.x, point.y, 0, window, NULL);
             if (command == CMD_BROWSE) browse_notes();
+            else if (command == HOTKEY_SEARCH) { if (browse_notes()) archive_search(); }
             else if (command == NEW_NOTE_MESSAGE) PostMessageW(window, NEW_NOTE_MESSAGE, 0, 0);
             else if (command == EXIT_COMMAND) PostMessageW(window, WM_CLOSE, 0, 0);
             PostMessageW(window, WM_NULL, 0, 0);
@@ -2262,7 +2276,9 @@ static LRESULT CALLBACK controller_proc(HWND window, UINT message, WPARAM wparam
         KillTimer(window, TRAY_CLICK_TIMER);
         tray_click = TRAY_IDLE;
         tray(FALSE);
-        UnregisterHotKey(window, 1); UnregisterHotKey(window, 2); UnregisterHotKey(window, 3);
+        UnregisterHotKey(window, HOTKEY_NEW);
+        UnregisterHotKey(window, HOTKEY_NUMPAD);
+        UnregisterHotKey(window, HOTKEY_SEARCH);
         PostQuitMessage(0);
         return 0;
     }
@@ -2287,9 +2303,8 @@ int WINAPI wWinMain(_In_ HINSTANCE app, _In_opt_ HINSTANCE previous, _In_ PWSTR 
     DWORD length;
     MSG message;
     int result;
-    BOOL hotkey, startup = !_wcsicmp(command, L"--startup");
-    SHORT plus;
-    UINT key, modifiers;
+    BOOL startup = !_wcsicmp(command, L"--startup");
+    BOOL create_key, search_key;
     (void)previous; (void)show;
     instance = app;
     /* Share the established lock so an older release cannot edit concurrently. */
@@ -2329,16 +2344,15 @@ int WINAPI wWinMain(_In_ HINSTANCE app, _In_opt_ HINSTANCE previous, _In_ PWSTR 
     controller = CreateWindowExW(WS_EX_TOOLWINDOW, APP_CLASS, L"Jotilla", WS_OVERLAPPED,
                                  0, 0, 0, 0, NULL, NULL, instance, NULL);
     if (!controller) { CloseHandle(mutex); return 1; }
-    plus = VkKeyScanW(L'+');
-    key = plus == -1 ? VK_OEM_PLUS : (UINT)(plus & 0xff);
-    modifiers = MOD_CONTROL | MOD_ALT | MOD_NOREPEAT;
-    hotkey = RegisterHotKey(controller, 1, modifiers, key);
-    if (RegisterHotKey(controller, 2, modifiers, VK_ADD)) hotkey = TRUE;
-    if (RegisterHotKey(controller, 3, modifiers | MOD_SHIFT, key)) hotkey = TRUE;
-    if (!hotkey) {
-        report_error(NULL, L"Ctrl+Alt++ is already in use by another application.");
-        DestroyWindow(controller); CloseHandle(mutex); return 1;
-    }
+    /* Ctrl+Alt on a printable key also grabs AltGr (e.g. ] and } in Italian).
+       Keep the dedicated keypad key, which has no layout-dependent text. */
+    create_key = RegisterHotKey(controller, HOTKEY_NEW, HOTKEY_MODS, VK_F8);
+    search_key = RegisterHotKey(controller, HOTKEY_SEARCH, HOTKEY_MODS, VK_F9);
+    RegisterHotKey(controller, HOTKEY_NUMPAD, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_ADD);
+    if (!startup && (!create_key || !search_key))
+        report_error(NULL, !create_key && !search_key ? L"Ctrl+Shift+F8 and Ctrl+Shift+F9 are unavailable. Use the tray menu." :
+            !create_key ? L"Ctrl+Shift+F8 is unavailable. Use New note in the tray menu." :
+                          L"Ctrl+Shift+F9 is unavailable. Use Search notes in the tray menu.");
     taskbar_created = RegisterWindowMessageW(L"TaskbarCreated");
     tray(TRUE);
     startup_restore = startup;

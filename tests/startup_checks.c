@@ -176,6 +176,13 @@ int main(void) {
     fixture(L"portable.flag","");
     start(TRUE);
     require(note_windows(windows)==0,"automatic startup of an empty archive creates no blank note");
+    {
+        UINT key = (UINT)(VkKeyScanW(L'+') & 0xff);
+        require(RegisterHotKey(NULL,1,MOD_CONTROL|MOD_ALT,key) &&
+                RegisterHotKey(NULL,2,MOD_CONTROL|MOD_ALT|MOD_SHIFT,key),
+                "the release leaves AltGr and shifted AltGr on the plus key available for brackets");
+        UnregisterHotKey(NULL,1); UnregisterHotKey(NULL,2);
+    }
     second_launch(TRUE);
     require(note_windows(windows)==0,"duplicate automatic startup creates no note");
     second_launch(FALSE);

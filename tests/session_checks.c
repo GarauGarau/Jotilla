@@ -6,7 +6,7 @@ static BOOL CALLBACK cursor_monitor_checks(HMONITOR display, HDC dc, LPRECT boun
     (void)dc; (void)bounds;
     require(GetMonitorInfoW(display,&monitor),"read monitor work area");
     ++*(int *)data;
-    for (key=1;key<=3;++key) {
+    for (key=HOTKEY_NEW;key<=HOTKEY_NUMPAD;++key) {
         Note *previous=notes;
         test_cursor.x=monitor.rcWork.left+40+key*10;
         test_cursor.y=monitor.rcWork.top+50+key*10;
