@@ -1,16 +1,15 @@
 cmake_minimum_required(VERSION 3.20)
-project(jotilla_linux C)
+project(jotilla_linux VERSION 1.11.0 LANGUAGES C)
 
 set(CMAKE_C_STANDARD 17)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 find_package(PkgConfig REQUIRED)
-pkg_check_modules(GLIB2 REQUIRED glib-2.0 gobject-2.0 gio-2.0)
+pkg_check_modules(GLIB2 REQUIRED glib-2.0>=2.74 gobject-2.0 gio-2.0)
 pkg_check_modules(GTK3 REQUIRED gtk+-3.0)
 pkg_check_modules(CAIRO REQUIRED cairo)
 pkg_check_modules(X11 REQUIRED x11)
-pkg_check_modules(X11 x11)
 
 include_directories(${GLIB2_INCLUDE_DIRS} ${GTK3_INCLUDE_DIRS} ${CAIRO_INCLUDE_DIRS})
 link_directories(${GLIB2_LIBRARY_DIRS} ${GTK3_LIBRARY_DIRS} ${CAIRO_LIBRARY_DIRS})
@@ -42,6 +41,16 @@ install(TARGETS jotilla RUNTIME DESTINATION bin)
 install(FILES packaging/jotilla.desktop DESTINATION share/applications)
 install(FILES packaging/jotilla.svg DESTINATION share/icons/hicolor/scalable/apps)
 install(FILES packaging/org.jotilla.Jotilla.metainfo.xml DESTINATION share/metainfo)
+install(FILES LICENSE DESTINATION share/doc/jotilla RENAME copyright)
+
+set(CPACK_GENERATOR DEB)
+set(CPACK_PACKAGE_NAME jotilla)
+set(CPACK_PACKAGE_FILE_NAME Jotilla-Setup-amd64)
+set(CPACK_PACKAGE_CONTACT "Jotilla contributors <https://github.com/GarauGarau/Jotilla>")
+set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Native sticky notes with an archive and calendar")
+set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
+set(CPACK_DEBIAN_PACKAGE_SECTION utils)
+include(CPack)
 
 enable_testing()
 
@@ -82,6 +91,7 @@ if(XTST_FOUND)
     add_executable(xui tests/xui.c)
     target_include_directories(xui PRIVATE ${X11_INCLUDE_DIRS} ${XTST_INCLUDE_DIRS})
     target_link_libraries(xui PRIVATE ${X11_LIBRARIES} ${XTST_LIBRARIES})
+    add_test(NAME e2e_ui COMMAND ${CMAKE_SOURCE_DIR}/tests/e2e_ui.sh $<TARGET_FILE:jotilla> $<TARGET_FILE:xui>)
 endif()
 
 if(X11_FOUND)

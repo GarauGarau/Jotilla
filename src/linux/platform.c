@@ -73,139 +73,77 @@ void platform_set_sticky(GtkWidget *window, gboolean sticky)
         gtk_window_unstick(GTK_WINDOW(window));
 }
 
-/* ------------------------- Global hotkey (X11) ------------------------- */
-
-static PlatformHotkeyFunc hotkey_cb = NULL;
-static gpointer hotkey_data = NULL;
-
+/* Keep printable keys free for AltGr. Never replace the process's X error
+   handler: failed grabs are scoped to this display and shortcut. */
 #if defined(GDK_WINDOWING_X11)
-static KeyCode hotkey_plus = 0;
-static KeyCode hotkey_equal = 0;
-static KeyCode hotkey_kp_add = 0;
-
-static const unsigned int hotkey_modifiers[] = {
-    ControlMask | Mod1Mask,
-    ControlMask | Mod1Mask | ShiftMask,
-    ControlMask | Mod1Mask | LockMask,
-    ControlMask | Mod1Mask | ShiftMask | LockMask,
-    ControlMask | Mod1Mask | Mod2Mask,
-    ControlMask | Mod1Mask | ShiftMask | Mod2Mask,
-    ControlMask | Mod1Mask | LockMask | Mod2Mask,
-    ControlMask | Mod1Mask | ShiftMask | LockMask | Mod2Mask
+static struct {
+    KeySym symbol;
+    unsigned modifiers;
+    KeyCode code;
+    PlatformHotkeyFunc activate;
+} shortcuts[] = {
+    { XK_F8, ControlMask | ShiftMask, 0, NULL },
+    { XK_F9, ControlMask | ShiftMask, 0, NULL },
+    { XK_KP_Add, ControlMask | Mod1Mask, 0, NULL }
 };
 
-static int ignore_grab_error(Display *display, XErrorEvent *event)
+static const unsigned locks[] = { 0, LockMask, Mod2Mask, LockMask | Mod2Mask };
+static gpointer hotkey_data;
+
+static GdkFilterReturn hotkey_filter(GdkXEvent *raw, GdkEvent *event, gpointer data)
 {
-    (void)display;
+    XEvent *xev = (XEvent *)raw;
     (void)event;
-    return 0;
-}
-
-static void hotkey_grabs(Display *display, gboolean grab)
-{
-    KeyCode codes[] = { hotkey_plus, hotkey_equal, hotkey_kp_add };
-    guint c, m;
-
-    for (c = 0; c < G_N_ELEMENTS(codes); ++c) {
-        if (codes[c] == 0)
-            continue;
-        for (m = 0; m < G_N_ELEMENTS(hotkey_modifiers); ++m) {
-            if (grab)
-                XGrabKey(display, codes[c], hotkey_modifiers[m],
-                         DefaultRootWindow(display), True, GrabModeAsync,
-                         GrabModeAsync);
-            else
-                XUngrabKey(display, codes[c], hotkey_modifiers[m],
-                           DefaultRootWindow(display));
+    if (xev->type != KeyPress) return GDK_FILTER_CONTINUE;
+    unsigned state = xev->xkey.state & ~(LockMask | Mod2Mask);
+    for (guint i = 0; i < G_N_ELEMENTS(shortcuts); ++i) {
+        if (xev->xkey.keycode == shortcuts[i].code && state == shortcuts[i].modifiers) {
+            shortcuts[i].activate(data);
+            return GDK_FILTER_REMOVE;
         }
     }
-    XSync(display, False);
-}
-
-/* Filtro eventi X11: intercetta Ctrl+Alt++ e Ctrl+Alt+Shift++ . */
-static GdkFilterReturn hotkey_filter(GdkXEvent *xevent, GdkEvent *event,
-                                     gpointer data)
-{    XEvent *xev = (XEvent *)xevent;
-    const guint wanted = ControlMask | Mod1Mask;
-
-    (void)event;
-    (void)data;
-
-    if (xev->type != KeyPress)
-        return GDK_FILTER_CONTINUE;
-
-    if (xev->xkey.keycode != hotkey_plus &&
-        xev->xkey.keycode != hotkey_equal &&
-        xev->xkey.keycode != hotkey_kp_add)
-        return GDK_FILTER_CONTINUE;
-
-    if ((xev->xkey.state & wanted) != wanted)
-        return GDK_FILTER_CONTINUE;
-
-    if (hotkey_cb != NULL)
-        hotkey_cb(hotkey_data);
-    return GDK_FILTER_REMOVE;
+    return GDK_FILTER_CONTINUE;
 }
 #endif
 
-/* Installa l'hotkey globale di nuova nota. */
-gboolean platform_hotkey_install(PlatformHotkeyFunc cb, gpointer data)
-{    if (platform_is_wayland()) {
-        g_warning("Global hotkey Ctrl+Alt++ is not available on Wayland. "
-                  "Configure a custom shortcut in GNOME Settings instead.");
-        return FALSE;
-    }
-
-#if defined(GDK_WINDOWING_X11)
-    {
-        GdkDisplay *display = gdk_display_get_default();
-        Display *xdisplay;
-
-        if (display == NULL || !GDK_IS_X11_DISPLAY(display)) {
-            g_warning("Global hotkey Ctrl+Alt++ requires an X11 display.");
-            return FALSE;
-        }
-
-        xdisplay = GDK_DISPLAY_XDISPLAY(display);
-        hotkey_plus = XKeysymToKeycode(xdisplay, XK_plus);
-        hotkey_equal = XKeysymToKeycode(xdisplay, XK_equal);
-        hotkey_kp_add = XKeysymToKeycode(xdisplay, XK_KP_Add);
-        hotkey_cb = cb;
-        hotkey_data = data;
-        {
-            XErrorHandler previous = XSetErrorHandler(ignore_grab_error);
-
-            hotkey_grabs(xdisplay, TRUE);
-            XSetErrorHandler(previous);
-        }
-        gdk_window_add_filter(NULL, hotkey_filter, data);
-        return TRUE;
-    }
-#else
-    (void)cb;
-    (void)data;
-    g_warning("Global hotkey Ctrl+Alt++ requires GTK built with X11 support.");
-    return FALSE;
-#endif
-}
-
-/* Rimuove il filtro eventi dell'hotkey globale. */
-void platform_hotkey_uninstall(void)
+void platform_hotkey_install(PlatformHotkeyFunc create, PlatformHotkeyFunc search, gpointer data)
 {
 #if defined(GDK_WINDOWING_X11)
     GdkDisplay *display = gdk_display_get_default();
-
-    if (display != NULL && GDK_IS_X11_DISPLAY(display)) {
-        XErrorHandler previous = XSetErrorHandler(ignore_grab_error);
-
-        hotkey_grabs(GDK_DISPLAY_XDISPLAY(display), FALSE);
-        XSetErrorHandler(previous);
+    if (!GDK_IS_X11_DISPLAY(display)) return;
+    Display *x = GDK_DISPLAY_XDISPLAY(display);
+    for (guint i = 0; i < G_N_ELEMENTS(shortcuts); ++i) {
+        KeyCode code = XKeysymToKeycode(x, shortcuts[i].symbol);
+        if (!code) continue;
+        shortcuts[i].code = code;
+        shortcuts[i].activate = i == 1 ? search : create;
+        gdk_x11_display_error_trap_push(display);
+        for (guint j = 0; j < G_N_ELEMENTS(locks); ++j)
+            XGrabKey(x, code, shortcuts[i].modifiers | locks[j], DefaultRootWindow(x),
+                     False, GrabModeAsync, GrabModeAsync);
+        if (gdk_x11_display_error_trap_pop(display))
+            g_warning("Shortcut unavailable for %s", XKeysymToString(shortcuts[i].symbol));
     }
-    if (hotkey_cb != NULL && hotkey_data != NULL)
-        gdk_window_remove_filter(NULL, hotkey_filter, hotkey_data);
+    hotkey_data = data;
+    gdk_window_add_filter(NULL, hotkey_filter, data);
 #endif
-    hotkey_cb = NULL;
+}
+
+void platform_hotkey_uninstall(void)
+{
+#if defined(GDK_WINDOWING_X11)
+    if (!hotkey_data) return;
+    gdk_window_remove_filter(NULL, hotkey_filter, hotkey_data);
     hotkey_data = NULL;
+    Display *x = GDK_DISPLAY_XDISPLAY(gdk_display_get_default());
+    for (guint i = 0; i < G_N_ELEMENTS(shortcuts); ++i) {
+        if (!shortcuts[i].code) continue;
+        for (guint j = 0; j < G_N_ELEMENTS(locks); ++j)
+            XUngrabKey(x, shortcuts[i].code, shortcuts[i].modifiers | locks[j],
+                       DefaultRootWindow(x));
+        shortcuts[i].code = 0;
+    }
+#endif
 }
 
 /* True se l'eseguibile corrente e' in modalita' portatile. */
@@ -294,7 +232,7 @@ gboolean platform_autostart_set(gboolean enabled)
                     "Type=Application\n"
                     "Name=Jotilla\n"
                     "Comment=Sticky notes\n"
-                    "Exec=%s\n"
+                    "Exec=%s --startup\n"
                     "Terminal=false\n"
                     "X-GNOME-Autostart-enabled=true\n",
                     quoted->str);

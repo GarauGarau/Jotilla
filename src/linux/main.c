@@ -11,25 +11,9 @@
 #include "archive_window.h"
 #include "platform.h"
 
-/*
- * Le due funzioni seguenti sono dichiarate negli header ma implementate in
- * moduli in fase di modifica. La dichiarazione weak mantiene il build pulito
- * e si aggancia automaticamente alle definizioni forti quando disponibili.
- */
-#if defined(__GNUC__)
-extern void note_window_save(GtkWidget *window) __attribute__((weak));
-extern gboolean note_window_flush(GtkWidget *window) __attribute__((weak));
-extern void archive_window_set_change_callback(GtkWidget *window,
-                                               ArchiveChangeFunc cb,
-                                               gpointer data)
-    __attribute__((weak));
-#endif
-
 typedef struct {
     Store *store;
     GtkWidget *archive;
-    char *archive_dir;
-    char *config_dir;
     int window_count;
     GPtrArray *note_windows;
     GtkStatusIcon *tray_icon;
@@ -115,26 +99,16 @@ static void on_note_focused(Note *note, gpointer data)
 
 /* Salva tutte le finestre nota aperte (usato alla chiusura). */
 static gboolean save_open_notes(AppCtx *ctx)
-{    guint i;
+{
     gboolean ok = TRUE;
-
-    if (ctx == NULL || ctx->note_windows == NULL)
-        return TRUE;
-
-    for (i = 0; i < ctx->note_windows->len; ++i) {
+    for (guint i = 0; i < ctx->note_windows->len; ++i) {
         GtkWidget *window = g_ptr_array_index(ctx->note_windows, i);
-
-        if (window == NULL)
-            continue;
-        if (note_window_flush != NULL)
-            ok = note_window_flush(window) && ok;
-        else if (note_window_save != NULL)
-            note_window_save(window);
+        if (!note_window_flush(window)) ok = FALSE;
     }
     return save_last_note(ctx) && ok;
 }
 
-/* Callback GApplication: mostra l'archivio o crea la prima nota. */
+/* A second explicit app launch creates a note. */
 static void on_app_activate(GApplication *app, gpointer data)
 {    AppCtx *ctx = data;
 
@@ -165,7 +139,8 @@ static void on_new_note(gpointer data)
 static void on_hotkey_new_note(gpointer data)
 {    AppCtx *ctx = data;
     Note *note;
-    gint x = -1, y = -1;
+    gint x, y;
+    gboolean positioned = FALSE;
 
     if (ctx == NULL || ctx->store == NULL)
         return;
@@ -174,13 +149,15 @@ static void on_hotkey_new_note(gpointer data)
         GdkSeat *seat = display ? gdk_display_get_default_seat(display) : NULL;
         GdkDevice *pointer = seat ? gdk_seat_get_pointer(seat) : NULL;
 
-        if (pointer != NULL)
-            (void)gdk_device_get_position(pointer, NULL, &x, &y);
+        if (pointer != NULL) {
+            gdk_device_get_position(pointer, NULL, &x, &y);
+            positioned = TRUE;
+        }
     }
     note = store_new(ctx->store, "");
     if (note == NULL)
         return;
-    if (x >= 0) {
+    if (positioned) {
         note->x = x;
         note->y = y;
     }
@@ -211,237 +188,40 @@ static void on_archive_open(Note *note, gpointer data)
 {    open_note(data, note);
 }
 
-/* Sposta i file delle note e i metadati tra due directory. */
-static gboolean move_note_files(const char *from_dir, const char *to_dir,
-                                GError **err)
-{    static const char *extensions[] = { ".txt", ".rtf" };
-    GDir *dir;
-    const char *name;
-    gboolean ok = TRUE;
-
-    dir = g_dir_open(from_dir, 0, err);
-    if (dir == NULL)
-        return FALSE;
-
-    while (ok && (name = g_dir_read_name(dir)) != NULL) {
-        char *src;
-        char *dst;
-        gboolean matches = g_ascii_strcasecmp(name, "notes.ini") == 0;
-        guint i;
-
-        for (i = 0; i < G_N_ELEMENTS(extensions); ++i) {
-            size_t length = strlen(name);
-
-            if (length >= strlen(extensions[i]) &&
-                g_ascii_strcasecmp(name + length - strlen(extensions[i]),
-                                   extensions[i]) == 0) {
-                matches = TRUE;
-                break;
-            }
-        }
-        if (!matches)
-            continue;
-
-        src = g_build_filename(from_dir, name, NULL);
-        dst = g_build_filename(to_dir, name, NULL);
-
-        if (g_rename(src, dst) != 0) {
-            /* Fallback per rename tra filesystem diversi, con verifica byte. */
-            char *contents = NULL;
-            gsize length = 0;
-
-            if (!g_file_get_contents(src, &contents, &length, err)) {
-                ok = FALSE;
-            } else if (!g_file_set_contents(dst, contents, (gssize)length,
-                                            err)) {
-                g_free(contents);
-                ok = FALSE;
-            } else {
-                char *check = NULL;
-                gsize check_length = 0;
-                gboolean same = g_file_get_contents(dst, &check,
-                                                    &check_length, NULL) &&
-                                check_length == length &&
-                                memcmp(check, contents, length) == 0;
-
-                g_free(check);
-                g_free(contents);
-                if (!same) {
-                    (void)g_remove(dst);
-                    g_set_error(err, G_FILE_ERROR, G_FILE_ERROR_IO,
-                                "The copied file '%s' did not verify", dst);
-                    ok = FALSE;
-                } else if (g_remove(src) != 0 && errno != ENOENT) {
-                    g_set_error(err, G_FILE_ERROR,
-                                g_file_error_from_errno(errno),
-                                "Failed to remove '%s'", src);
-                    ok = FALSE;
-                }
-            }
-        }
-        g_free(src);
-        g_free(dst);
-    }
-    g_dir_close(dir);
-    return ok;
-}
-
-/* True se la directory non esiste o e' vuota (il lock file non conta). */
-static gboolean archive_dir_empty(const char *path)
-{
-    GDir *dir;
-    const char *name;
-    gboolean empty = TRUE;
-
-    dir = g_dir_open(path, 0, NULL);
-    if (dir == NULL)
-        return TRUE;
-    while ((name = g_dir_read_name(dir)) != NULL) {
-        if (g_strcmp0(name, ".jotila.lock") != 0) {
-            empty = FALSE;
-            break;
-        }
-    }
-    g_dir_close(dir);
-    return empty;
-}
-
-/* Riapre store e archivio quando cambia il percorso dell'archivio. */
+/* Keep windows and store alive until transfer, locking and path commit
+   have succeeded. Passing NULL is a reload of external changes. */
 static void on_archive_change(const char *path, gboolean move, gpointer data)
-{    AppCtx *ctx = data;
-    GError *err = NULL;
-    Store *new_store;
-
-    if (ctx == NULL || path == NULL || *path == '\0')
-        return;
+{
+    AppCtx *ctx = data;
+    GError *error = NULL;
+    gboolean copies_left;
     if (!save_open_notes(ctx)) {
-        g_warning("Could not save all notes; the archive was not changed");
+        report_ui_error("Could not save your notes. The archive was not changed.");
         return;
     }
-
-    if (move) {
-        char *old_path = ctx->store != NULL && ctx->store->archive_dir != NULL
-                             ? g_canonicalize_filename(ctx->store->archive_dir, NULL)
-                             : NULL;
-        char *new_path = g_canonicalize_filename(path, NULL);
-        size_t old_length = old_path != NULL ? strlen(old_path) : 0;
-        size_t new_length = strlen(new_path);
-        gboolean nested = old_path != NULL &&
-            ((g_str_has_prefix(new_path, old_path) && new_path[old_length] == '/') ||
-             (g_str_has_prefix(old_path, new_path) && old_path[new_length] == '/'));
-
-        if (old_path != NULL && g_strcmp0(old_path, new_path) == 0) {
-            g_free(old_path);
-            g_free(new_path);
-            return;
-        }
-        g_free(old_path);
-        g_free(new_path);
-        if (nested) {
-            report_ui_error("The destination cannot contain or be inside the current archive.");
-            return;
-        }
-        if (ctx->store != NULL && ctx->store->archive_dir != NULL &&
-            g_strcmp0(ctx->store->archive_dir, path) != 0 &&
-            g_file_test(path, G_FILE_TEST_IS_DIR) && !archive_dir_empty(path)) {
-            report_ui_error("To move the archive, choose an empty folder.");
-            return;
-        }
-        /* Salva e chiude le note esistenti prima di spostare i file. */
-        ctx->preserving_open = TRUE;
-        if (ctx->note_windows != NULL) {
-            while (ctx->note_windows->len > 0) {
-                GtkWidget *window = g_ptr_array_index(
-                    ctx->note_windows, ctx->note_windows->len - 1);
-                if (note_window_save != NULL)
-                    note_window_save(window);
-                gtk_widget_destroy(window);
-            }
-        }
-
-        if (g_mkdir_with_parents(path, 0700) != 0) {
-            g_warning("Could not create archive directory '%s'", path);
-            return;
-        }
-
-        if (ctx->store != NULL && ctx->store->archive_dir != NULL &&
-            g_strcmp0(ctx->store->archive_dir, path) != 0) {
-            if (!move_note_files(ctx->store->archive_dir, path, &err)) {
-                char *message = g_strdup_printf(
-                    "The archive could not be moved: %s",
-                    err != NULL ? err->message : "unknown error");
-
-                report_ui_error(message);
-                g_free(message);
-                g_clear_error(&err);
-                return;
-            }
-        }
-    }
-
-    new_store = store_open(path, ctx->config_dir, &err);
-    if (new_store == NULL) {
-        char *message = g_strdup_printf(
-            "The archive could not be opened: %s",
-            err != NULL ? err->message : "unknown error");
-
-        report_ui_error(message);
-        g_free(message);
-        g_clear_error(&err);
+    Store *next = store_switch(ctx->store, path, move, &copies_left, &error);
+    if (!next) {
+        report_ui_error(error ? error->message : "Could not open the archive.");
+        g_clear_error(&error);
         return;
     }
-
-    /* Salva e chiude le note esistenti prima di liberare il vecchio store. */
     ctx->preserving_open = TRUE;
-    if (ctx->note_windows != NULL) {
-        while (ctx->note_windows->len > 0) {
-            GtkWidget *window = g_ptr_array_index(ctx->note_windows,
-                                                  ctx->note_windows->len - 1);
-            if (note_window_save != NULL)
-                note_window_save(window);
-            gtk_widget_destroy(window);
-        }
-    }
-
-    if (ctx->archive != NULL)
-        gtk_widget_destroy(ctx->archive);
-
+    if (ctx->archive) gtk_widget_destroy(ctx->archive);
+    while (ctx->note_windows->len)
+        gtk_widget_destroy(g_ptr_array_index(ctx->note_windows, ctx->note_windows->len - 1));
     store_free(ctx->store);
-    ctx->store = new_store;
-    store_set_archive_path(ctx->store, path);
+    ctx->store = next;
     ctx->preserving_open = FALSE;
     load_last_note(ctx);
-
-    g_free(ctx->archive_dir);
-    ctx->archive_dir = g_strdup(path);
-
-    ctx->archive = archive_window_new(ctx->store);
-    archive_window_set_open_callback(ctx->archive, on_archive_open, ctx);
-    archive_window_set_delete_callback(ctx->archive, on_archive_delete, ctx);
-    if (archive_window_set_change_callback != NULL)
-        archive_window_set_change_callback(ctx->archive, on_archive_change, ctx);
-    g_signal_connect(ctx->archive, "destroy",
-                     G_CALLBACK(on_archive_destroy), ctx);
-    ctx->window_count++;
-    gtk_widget_show_all(ctx->archive);
-    gtk_window_present(GTK_WINDOW(ctx->archive));
-
     ctx->restoring = TRUE;
-    if (ctx->store->notes->len == 0) {
-        on_new_note(ctx);
-    } else {
-        guint i;
-
-        for (i = 0; i < ctx->store->notes->len; ++i) {
-            Note *note = g_ptr_array_index(ctx->store->notes, i);
-
-            if (note->open)
-                open_note(ctx, note);
-        }
+    for (guint i = 0; i < next->notes->len; ++i) {
+        Note *note = g_ptr_array_index(next->notes, i);
+        if (note->open) open_note(ctx, note);
     }
     ctx->restoring = FALSE;
-    if (ctx->last_note == NULL && ctx->store->notes->len > 0)
-        remember_note(ctx, g_ptr_array_index(ctx->store->notes, 0));
+    on_show_archive(ctx);
+    if (copies_left)
+        report_ui_error("The new archive is active. Some original files remain in the previous folder.");
 }
 
 /* Mostra o crea la finestra archivio. */
@@ -450,16 +230,31 @@ static void on_show_archive(gpointer data)
     if (ctx->archive == NULL) {
         ctx->archive = archive_window_new(ctx->store);
         archive_window_set_open_callback(ctx->archive, on_archive_open, ctx);
-    archive_window_set_delete_callback(ctx->archive, on_archive_delete, ctx);
-        if (archive_window_set_change_callback != NULL)
-            archive_window_set_change_callback(ctx->archive, on_archive_change,
-                                               ctx);
+        archive_window_set_delete_callback(ctx->archive, on_archive_delete, ctx);
+        archive_window_set_change_callback(ctx->archive, on_archive_change, ctx);
         g_signal_connect(ctx->archive, "destroy",
                          G_CALLBACK(on_archive_destroy), ctx);
         ctx->window_count++;
     }
-    gtk_widget_show_all(ctx->archive);
     gtk_window_present(GTK_WINDOW(ctx->archive));
+}
+
+static void on_search_notes(gpointer data)
+{
+    AppCtx *ctx = data;
+    if (!ctx->store || !save_open_notes(ctx)) {
+        report_ui_error("Could not save all notes before searching.");
+        return;
+    }
+    on_show_archive(ctx);
+    archive_window_focus_search(ctx->archive);
+}
+
+static void activate_search(GSimpleAction *action, GVariant *parameter, gpointer data)
+{
+    (void)action;
+    (void)parameter;
+    on_search_notes(data);
 }
 
 /* Richiama l'ultima nota usata; se manca apre l'archivio. */
@@ -518,7 +313,7 @@ static void on_note_destroy(GtkWidget *widget, gpointer data)
             !ref->ctx->preserving_open) {
             GError *err = NULL;
             ref->note->open = FALSE;
-            if (!store_save(ref->ctx->store, ref->note, &err)) {
+            if (!store_flush(ref->ctx->store, ref->note, &err)) {
                 if (err != NULL) {
                     g_warning("Could not save note: %s", err->message);
                     g_error_free(err);
@@ -574,8 +369,9 @@ static void open_note(AppCtx *ctx, Note *note)
         }
     }
 
+    gboolean reopen = !note->open;
     note->open = TRUE;
-    if (!store_save(ctx->store, note, &err)) {
+    if (reopen && !store_flush(ctx->store, note, &err)) {
         if (err != NULL) {
             g_warning("Could not save note: %s", err->message);
             g_error_free(err);
@@ -781,8 +577,11 @@ static void setup_tray(AppCtx *ctx)
     item = gtk_menu_item_new_with_label("Browse notes");
     g_signal_connect(item, "activate", G_CALLBACK(on_tray_browse), ctx);
     gtk_menu_shell_append(GTK_MENU_SHELL(ctx->tray_menu), item);
+    item = gtk_menu_item_new_with_label("Search notes    Ctrl+Shift+F9");
+    g_signal_connect_swapped(item, "activate", G_CALLBACK(on_search_notes), ctx);
+    gtk_menu_shell_append(GTK_MENU_SHELL(ctx->tray_menu), item);
 
-    item = gtk_menu_item_new_with_label("New note");
+    item = gtk_menu_item_new_with_label("New note    Ctrl+Shift+F8");
     g_signal_connect(item, "activate", G_CALLBACK(on_tray_new), ctx);
     gtk_menu_shell_append(GTK_MENU_SHELL(ctx->tray_menu), item);
 
@@ -813,7 +612,7 @@ static void setup_tray(AppCtx *ctx)
     g_object_unref(pixbuf);
     gtk_status_icon_set_tooltip_text(
         ctx->tray_icon,
-        "Jotilla - last note; double-click for explorer; Ctrl+Alt++ for new note");
+        "Jotilla - last note, double-click for explorer\nCtrl+Shift+F8 New note  |  Ctrl+Shift+F9 Search");
     gtk_status_icon_set_visible(ctx->tray_icon, TRUE);
     g_signal_connect(ctx->tray_icon, "activate",
                      G_CALLBACK(on_tray_activate), ctx);
@@ -827,7 +626,11 @@ static void setup_tray(AppCtx *ctx)
 
 /* Salva le note e termina su SIGTERM/SIGINT. */
 static gboolean on_terminate_signal(gpointer data)
-{    (void)save_open_notes(data);
+{
+    if (!save_open_notes(data)) {
+        report_ui_error("Could not save all notes. Jotilla will stay open.");
+        return G_SOURCE_CONTINUE;
+    }
     gtk_main_quit();
     return G_SOURCE_REMOVE;
 }
@@ -930,9 +733,9 @@ out_store:
     store_free(store);
 out:
     if (tmp != NULL) {
-        char *cmd = g_strdup_printf("rm -rf '%s'", tmp);
-        g_spawn_command_line_sync(cmd, NULL, NULL, NULL, NULL);
-        g_free(cmd);
+        const char *args[] = { "rm", "-rf", "--", tmp, NULL };
+        g_spawn_sync(NULL, (char **)args, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL,
+                     NULL, NULL, NULL, NULL);
     }
     g_free(tmp);
     g_free(notes);
@@ -945,9 +748,12 @@ int main(int argc, char **argv)
 {    char *archive_dir = NULL;
     char *config_dir = NULL;
     gboolean self_test = FALSE;
-    gboolean smoke_test = FALSE;
+    gboolean smoke_test = FALSE, search = FALSE, startup = FALSE, create = FALSE;
     GError *err = NULL;
     GOptionEntry entries[] = {
+        {"search", 0, 0, G_OPTION_ARG_NONE, &search, "Search all notes", NULL},
+        {"new", 0, 0, G_OPTION_ARG_NONE, &create, "Create a note at the pointer", NULL},
+        {"startup", 0, 0, G_OPTION_ARG_NONE, &startup, "Restore the session at sign-in", NULL},
         {"archive", 'a', 0, G_OPTION_ARG_FILENAME, &archive_dir, "Archive directory", "DIR"},
         {"config", 'c', 0, G_OPTION_ARG_FILENAME, &config_dir, "Config directory", "DIR"},
         {"self-test", 0, 0, G_OPTION_ARG_NONE, &self_test, "Run internal self test and exit", NULL},
@@ -987,6 +793,10 @@ int main(int argc, char **argv)
         g_free(app_id);
     }
     g_signal_connect(gapp, "activate", G_CALLBACK(on_app_activate), &ctx);
+    GSimpleAction *find = g_simple_action_new("search", NULL);
+    g_signal_connect(find, "activate", G_CALLBACK(activate_search), &ctx);
+    g_action_map_add_action(G_ACTION_MAP(gapp), G_ACTION(find));
+    g_object_unref(find);
 
     if (!g_application_register(gapp, NULL, &err)) {
         g_clear_error(&err);
@@ -997,8 +807,10 @@ int main(int argc, char **argv)
     }
 
     if (g_application_get_is_remote(gapp)) {
-        /* Un'altra istanza e' gia' attiva: chiedile di mostrarsi. */
-        g_application_activate(gapp);
+        if (search) g_action_group_activate_action(G_ACTION_GROUP(gapp), "search", NULL);
+        else if (!startup) g_application_activate(gapp);
+        GDBusConnection *bus = g_application_get_dbus_connection(gapp);
+        if (bus) g_dbus_connection_flush_sync(bus, NULL, NULL);
         g_object_unref(gapp);
         g_free(archive_dir);
         g_free(config_dir);
@@ -1021,40 +833,21 @@ int main(int argc, char **argv)
         g_free(config_dir);
         return 1;
     }
-    ctx.archive_dir = g_strdup(archive_dir != NULL ? archive_dir : store_archive_dir(ctx.store));
-    ctx.config_dir = g_strdup(config_dir);
     ctx.note_windows = g_ptr_array_new();
     load_last_note(&ctx);
     ctx.restoring = TRUE;
 
-    if (ctx.store->notes->len == 0) { /* nessuna nota: crea una vuota */
-        Note *note = store_new(ctx.store, smoke_test ? "smoke test" : "");
-        if (note != NULL)
-            open_note(&ctx, note);
-    } else {        guint i;
-        for (i = 0; i < ctx.store->notes->len; ++i) {
-            Note *note = g_ptr_array_index(ctx.store->notes, i);
-            if (note->open)
-                open_note(&ctx, note);
-        }
-        if (ctx.store->notes->len > 0) {
-            gboolean any = FALSE;
-            for (i = 0; i < ctx.store->notes->len; ++i) {
-                Note *note = g_ptr_array_index(ctx.store->notes, i);
-                if (note->open) {
-                    any = TRUE;
-                    break;
-                }
-            }
-            if (!any) {
-                Note *note = store_new(ctx.store, "");
-
-                if (note != NULL)
-                    open_note(&ctx, note);
-            }
-        }
+    for (guint i = 0; i < ctx.store->notes->len; ++i) {
+        Note *note = g_ptr_array_index(ctx.store->notes, i);
+        if (note->open) open_note(&ctx, note);
     }
     ctx.restoring = FALSE;
+    if (search) on_search_notes(&ctx);
+    else if (create) on_hotkey_new_note(&ctx);
+    else if (!startup && !ctx.note_windows->len) {
+        if (ctx.store->notes->len) on_recall_note(&ctx);
+        else open_note(&ctx, store_new(ctx.store, smoke_test ? "smoke test" : ""));
+    }
     if (ctx.last_note == NULL && ctx.store->notes->len > 0)
         remember_note(&ctx, g_ptr_array_index(ctx.store->notes, 0));
 
@@ -1062,7 +855,7 @@ int main(int argc, char **argv)
     g_unix_signal_add(SIGINT, on_terminate_signal, &ctx);
 
     setup_tray(&ctx);
-    platform_hotkey_install(on_hotkey_new_note, &ctx);
+    platform_hotkey_install(on_hotkey_new_note, on_search_notes, &ctx);
 
     if (smoke_test) {
         on_show_archive(&ctx);
@@ -1074,8 +867,6 @@ int main(int argc, char **argv)
     teardown(&ctx, gapp);
     store_free(ctx.store);
     g_free(ctx.last_note);
-    g_free(ctx.archive_dir);
-    g_free(ctx.config_dir);
     g_free(archive_dir);
     g_free(config_dir);
     return 0;

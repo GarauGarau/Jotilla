@@ -15,8 +15,7 @@ gboolean platform_is_wayland(void);
 /* Callback invocata quando viene premuto l'hotkey globale. */
 typedef void (*PlatformHotkeyFunc)(gpointer data);
 
-/* Installa Ctrl+Alt++ come hotkey globale (solo X11; avvisa su Wayland). */
-gboolean platform_hotkey_install(PlatformHotkeyFunc cb, gpointer data);
+void platform_hotkey_install(PlatformHotkeyFunc create, PlatformHotkeyFunc search, gpointer data);
 /* Rimuove l'hotkey globale installato. */
 void platform_hotkey_uninstall(void);
 

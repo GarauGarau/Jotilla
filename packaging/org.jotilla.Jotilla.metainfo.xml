@@ -26,12 +26,15 @@
     <category>TextEditor</category>
     <category>Office</category>
   </categories>
-  <url type="homepage">https://github.com/jotilla/jotilla</url>
-  <url type="bugtracker">https://github.com/jotilla/jotilla/issues</url>
+  <url type="homepage">https://garaugarau.github.io/Jotilla/</url>
+  <url type="bugtracker">https://github.com/GarauGarau/Jotilla/issues</url>
   <developer id="org.jotilla">
     <name>Jotilla contributors</name>
   </developer>
   <releases>
+    <release version="1.11.0" date="2026-12-12">
+      <description><p>Search all notes from the desktop and switch between assigned dates and last edits.</p></description>
+    </release>
     <release version="1.10.0" date="2026-11-10">
       <description>
         <p>Parity with Jotilla 1.10.0: per-note and default scrollable text with hidden scrollbars, paste overflow notices, tray recall of the last note, and the shared Windows/macOS archive format.</p>

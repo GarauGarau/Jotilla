@@ -134,7 +134,7 @@ typedef struct {
     char *tag_filter;
     guint32 date_filter;
     gint date_kind;
-    gboolean sidebar_tags;
+    gboolean sidebar_tags, calendar_view, show_edits;
     gboolean updating_sidebar;
     gdouble flow_scroll_x;
     gdouble flow_scroll_y;
@@ -153,6 +153,11 @@ typedef struct {
 static void repopulate_list(ArchiveWindow *aw);
 /* Aggiorna il calendario e le note del giorno. */
 static void update_calendar(ArchiveWindow *aw);
+static void refresh_calendar_marks(ArchiveWindow *aw);
+
+static guint32 calendar_day(const ArchiveWindow *aw, const Note *note) {
+    return aw->show_edits ? note->edited : note->date;
+}
 /* Conferma ed elimina una nota dall'archivio. */
 static void confirm_delete(ArchiveWindow *aw, Note *note);
 /* Elimina le note selezionate nel flow box dopo conferma. */
@@ -828,7 +833,7 @@ static GtkWidget *build_note_row(ArchiveWindow *aw, Note *note) {
                                 "dim-label");
     gtk_box_pack_start(GTK_BOX(meta), tags, TRUE, TRUE, 0);
 
-    value = note_date(note->date);
+    value = note_date(calendar_day(aw, note));
     date = gtk_label_new(value);
     g_free(value);
     gtk_label_set_xalign(GTK_LABEL(date), 1.0f);
@@ -865,6 +870,7 @@ static void confirm_delete(ArchiveWindow *aw, Note *note) {
     if (response != GTK_RESPONSE_YES) return;
 
     id = g_strdup(note->id);
+    if (aw->delete_cb) aw->delete_cb(id, aw->delete_data);
     if (!store_delete(aw->store, id, &error)) {
         GtkWidget *failure = gtk_message_dialog_new(
             GTK_WINDOW(aw->window),
@@ -981,10 +987,9 @@ static void update_sidebar_buttons(ArchiveWindow *aw) {
                                     G_CALLBACK(on_sidebar_toggled), aw);
     g_signal_handlers_block_by_func(aw->date_button,
                                     G_CALLBACK(on_sidebar_toggled), aw);
-    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(aw->tags_button),
-                                 aw->sidebar_tags);
-    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(aw->date_button),
-                                 !aw->sidebar_tags);
+    gboolean first = aw->calendar_view ? !aw->show_edits : aw->sidebar_tags;
+    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(aw->tags_button), first);
+    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(aw->date_button), !first);
     g_signal_handlers_unblock_by_func(aw->tags_button,
                                       G_CALLBACK(on_sidebar_toggled), aw);
     g_signal_handlers_unblock_by_func(aw->date_button,
@@ -997,11 +1002,16 @@ static void on_sidebar_toggled(GtkToggleButton *button, gpointer data) {
     gboolean tags = GPOINTER_TO_INT(
         g_object_get_data(G_OBJECT(button), "archive-tags")) != 0;
 
-    if (gtk_toggle_button_get_active(button) && aw->sidebar_tags != tags) {
+    if (aw->calendar_view) {
+        if (gtk_toggle_button_get_active(button) && aw->show_edits == tags) {
+            aw->show_edits = !tags;
+            refresh_calendar_marks(aw);
+            update_calendar(aw);
+        }
+    } else if (gtk_toggle_button_get_active(button) && aw->sidebar_tags != tags) {
         aw->sidebar_tags = tags;
-        gtk_stack_set_visible_child_name(
-            GTK_STACK(aw->sidebar_stack),
-            tags ? "tags" : "dates");
+        gtk_stack_set_visible_child_name(GTK_STACK(aw->sidebar_stack), tags ? "tags" : "dates");
+        repopulate_list(aw);
     }
     update_sidebar_buttons(aw);
 }
@@ -1013,21 +1023,18 @@ static void on_calendar_clicked(GtkToggleButton *button, gpointer data) {
 
     gtk_stack_set_visible_child_name(GTK_STACK(aw->stack),
                                      enabled ? "calendar" : "list");
-    if (enabled) {
-        gtk_widget_hide(aw->sidebar);
-        gtk_widget_hide(aw->tags_button);
-        gtk_widget_hide(aw->date_button);
-        update_calendar(aw);
-    } else {
-        gtk_widget_show(aw->sidebar);
-        gtk_widget_show(aw->tags_button);
-        gtk_widget_show(aw->date_button);
-        update_sidebar_buttons(aw);
-        repopulate_list(aw);
-    }
-    set_accessible_label(GTK_WIDGET(button),
-                         enabled ? "Show notes" : "Show calendar");
-    update_window_title(aw);
+    aw->calendar_view = enabled;
+    gtk_widget_set_visible(aw->sidebar, !enabled);
+    gtk_button_set_label(GTK_BUTTON(aw->tags_button), enabled ? "Assigned" : "Tags");
+    gtk_button_set_label(GTK_BUTTON(aw->date_button), enabled ? "Edited" : "Date");
+    set_accessible_label(aw->tags_button, enabled ? "Assigned days" : "Show tags");
+    set_accessible_label(aw->date_button, enabled ? "Last edit days" : "Show dates");
+    update_sidebar_buttons(aw);
+    repopulate_list(aw);
+    const char *label = enabled ? "Show notes" : "Show calendar";
+    set_accessible_label(GTK_WIDGET(button), label);
+    gtk_widget_set_tooltip_text(GTK_WIDGET(button), label);
+    gtk_widget_grab_focus(enabled ? aw->calendar : aw->flow);
 }
 
 /* Annulla il timer di debounce della ricerca. */
@@ -1207,11 +1214,12 @@ static void populate_date_tree(ArchiveWindow *aw) {
     days = g_hash_table_new(g_direct_hash, g_direct_equal);
 
     if (aw->store && aw->store->notes) {
-        total = aw->store->notes->len;
         for (i = 0; i < aw->store->notes->len; ++i) {
             Note *note = g_ptr_array_index(aw->store->notes, i);
 
-            if (!note || !note->created || !date_valid(note->created)) continue;
+            if (!note || !note->persisted) continue;
+            ++total;
+            if (!date_valid(note->created)) continue;
             count_key(years, note->created / 10000u);
             count_key(months, note->created / 100u);
             count_key(days, note->created);
@@ -1307,7 +1315,7 @@ static void populate_tag_tree(ArchiveWindow *aw) {
     GtkTreeIter root;
     GList *keys;
     GList *item;
-    guint i;
+    guint i, total = 0;
 
     if (!aw->tag_model) return;
     model = aw->tag_model;
@@ -1322,7 +1330,8 @@ static void populate_tag_tree(ArchiveWindow *aw) {
             GPtrArray *tags;
             guint j;
 
-            if (!note) continue;
+            if (!note || !note->persisted) continue;
+            ++total;
             tags = tags_split(note->tags);
             for (j = 0; j < tags->len; ++j) {
                 const char *name = g_ptr_array_index(tags, j);
@@ -1337,9 +1346,7 @@ static void populate_tag_tree(ArchiveWindow *aw) {
 
     gtk_tree_store_append(model, &root, NULL);
     {
-        char *label = g_strdup_printf(
-            "All notes (%u)",
-            aw->store && aw->store->notes ? aw->store->notes->len : 0);
+        char *label = g_strdup_printf("All notes (%u)", total);
         gtk_tree_store_set(model, &root,
                            TAG_COL_LABEL, label,
                            TAG_COL_VALUE, "",
@@ -1464,21 +1471,22 @@ static void repopulate_list(ArchiveWindow *aw) {
     text = gtk_entry_get_text(GTK_ENTRY(aw->search));
     query = (text && *text) ? text : NULL;
 
-    results = store_search(aw->store, query, aw->tag_filter, &error);
+    results = store_search(aw->store, query,
+                           !aw->calendar_view && aw->sidebar_tags ? aw->tag_filter : NULL, &error);
     if (results) {
         for (i = 0; i < results->len; ++i) {
             Note *note = g_ptr_array_index(results, i);
 
             if (!note) continue;
-            if (!note_matches_date(aw, note->created)) continue;
+            if (!aw->calendar_view && !aw->sidebar_tags && !note_matches_date(aw, note->created)) continue;
             g_ptr_array_add(aw->visible_notes, note);
             ++total;
-            gtk_flow_box_insert(GTK_FLOW_BOX(aw->flow),
-                                build_note_card(aw, note, query), -1);
+            if (!aw->calendar_view)
+                gtk_flow_box_insert(GTK_FLOW_BOX(aw->flow), build_note_card(aw, note, query), -1);
             if (!aw->first_note) aw->first_note = note;
             ++shown;
         }
-        g_ptr_array_free(results, FALSE);
+        g_ptr_array_free(results, TRUE);
     }
 
     subtitle = g_string_new(NULL);
@@ -1516,7 +1524,10 @@ static void repopulate_list(ArchiveWindow *aw) {
     gtk_header_bar_set_subtitle(GTK_HEADER_BAR(aw->header), subtitle->str);
     g_string_free(subtitle, TRUE);
     update_window_title(aw);
-    update_calendar(aw);
+    if (aw->calendar_view) {
+        refresh_calendar_marks(aw);
+        update_calendar(aw);
+    }
 }
 
 /* Data odierna in formato AAAAMMGG (0 se non disponibile). */
@@ -1764,7 +1775,22 @@ static void calendar_select_date(ArchiveWindow *aw, guint32 date,
         calendar_sync_year_entry(aw);
     }
     gtk_widget_queue_draw(aw->calendar);
-    if (refresh) update_calendar(aw);
+    if (refresh) {
+        update_calendar(aw);
+        guint count = GPOINTER_TO_UINT(g_hash_table_lookup(aw->day_counts, GUINT_TO_POINTER(date)));
+        if (count == 1 && aw->open_cb) {
+            for (guint i = 0; i < aw->visible_notes->len; ++i) {
+                Note *note = g_ptr_array_index(aw->visible_notes, i);
+                if (calendar_day(aw, note) == date) {
+                    aw->open_cb(note, aw->open_data);
+                    break;
+                }
+            }
+        } else if (count > 1) {
+            GtkListBoxRow *row = gtk_list_box_get_row_at_index(GTK_LIST_BOX(aw->calendar_list), 0);
+            if (row) gtk_widget_grab_focus(GTK_WIDGET(row));
+        }
+    }
 }
 
 /* Sposta il fuoco senza aprire il giorno (come le frecce di Windows). */
@@ -2014,14 +2040,8 @@ static void refresh_calendar_marks(ArchiveWindow *aw) {
     if (aw->visible_notes) {
         for (i = 0; i < aw->visible_notes->len; ++i) {
             Note *note = g_ptr_array_index(aw->visible_notes, i);
-            guint count;
-
-            if (!note || !note->date || !date_valid(note->date)) continue;
-            count = GPOINTER_TO_UINT(
-                g_hash_table_lookup(aw->day_counts,
-                                    GUINT_TO_POINTER(note->date)));
-            g_hash_table_insert(aw->day_counts, GUINT_TO_POINTER(note->date),
-                                GUINT_TO_POINTER(count + 1));
+            guint32 day = calendar_day(aw, note);
+            if (day && date_valid(day)) count_key(aw->day_counts, day);
         }
     }
     gtk_widget_queue_draw(aw->calendar);
@@ -2041,7 +2061,6 @@ static void update_calendar(ArchiveWindow *aw) {
 
     if (!aw || !aw->calendar || !aw->calendar_list) return;
 
-    refresh_calendar_marks(aw);
     selected = aw->cal_selected;
     if (!date_valid(selected)) {
         clear_listbox(aw->calendar_list);
@@ -2062,7 +2081,7 @@ static void update_calendar(ArchiveWindow *aw) {
         for (i = 0; i < aw->visible_notes->len; ++i) {
             Note *note = g_ptr_array_index(aw->visible_notes, i);
 
-            if (!note || note->date != selected) continue;
+            if (!note || calendar_day(aw, note) != selected) continue;
             ++total;
             gtk_list_box_insert(GTK_LIST_BOX(aw->calendar_list),
                                 build_note_row(aw, note), -1);
@@ -2131,6 +2150,11 @@ static gboolean on_search_key_press(GtkWidget *widget, GdkEventKey *event,
     ArchiveWindow *aw = data;
 
     (void)widget;
+    if (aw->search_timeout_id && (event->keyval == GDK_KEY_Down ||
+        event->keyval == GDK_KEY_Return || event->keyval == GDK_KEY_KP_Enter)) {
+        cancel_search_timeout(aw);
+        repopulate_list(aw);
+    }
     if (event->keyval == GDK_KEY_Down) {
         focus_main_view(aw);
         return TRUE;
@@ -2161,11 +2185,12 @@ static gboolean on_window_key_press(GtkWidget *widget, GdkEventKey *event,
 
     (void)widget;
     if (ctrl && (event->keyval == GDK_KEY_f || event->keyval == GDK_KEY_F)) {
-        archive_window_focus_search(aw->window);
+        gtk_widget_grab_focus(aw->search);
+        gtk_editable_select_region(GTK_EDITABLE(aw->search), 0, -1);
         return TRUE;
     }
     if (ctrl && (event->keyval == GDK_KEY_r || event->keyval == GDK_KEY_R)) {
-        archive_window_refresh(aw->window);
+        if (aw->change_cb) aw->change_cb(NULL, FALSE, aw->change_data);
         return TRUE;
     }
     if (ctrl && (event->keyval == GDK_KEY_a || event->keyval == GDK_KEY_A) &&
@@ -2188,7 +2213,7 @@ static gboolean on_window_key_press(GtkWidget *widget, GdkEventKey *event,
         return TRUE;
     }
     if (event->keyval == GDK_KEY_F5) {
-        archive_window_refresh(aw->window);
+        if (aw->change_cb) aw->change_cb(NULL, FALSE, aw->change_data);
         return TRUE;
     }
     if (event->keyval == GDK_KEY_Delete &&
@@ -2706,7 +2731,6 @@ GtkWidget *archive_window_new(Store *store) {
     apply_card_provider(content, aw->css);
     populate_sidebar(aw);
     repopulate_list(aw);
-    update_calendar(aw);
     update_sidebar_buttons(aw);
     gtk_widget_show_all(window);
     return window;
@@ -2721,7 +2745,6 @@ void archive_window_refresh(GtkWidget *window) {
     capture_flow_scroll(aw);
     populate_sidebar(aw);
     repopulate_list(aw);
-    update_calendar(aw);
     restore_flow_scroll_later(aw);
 }
 
@@ -2740,6 +2763,13 @@ void archive_window_focus_search(GtkWidget *window) {
     ArchiveWindow *aw = get_state(window);
 
     if (!aw || !aw->search) return;
+    gboolean filtered = aw->date_filter || aw->tag_filter != NULL;
+    aw->date_filter = 0;
+    aw->date_kind = 0;
+    g_clear_pointer(&aw->tag_filter, g_free);
+    if (aw->calendar_view)
+        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(aw->calendar_button), FALSE);
+    if (filtered) archive_window_refresh(window);
     gtk_widget_grab_focus(aw->search);
     gtk_editable_select_region(GTK_EDITABLE(aw->search), 0, -1);
 }

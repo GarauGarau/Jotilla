@@ -243,10 +243,10 @@ if line="$(wait_find 'Untitled' 5)"; then
     read -r _ NWIN NX NY NW NH NTITLE <<<"${line}"
     sleep 1.0
     count="$(note_txt_count)"
-    if [ "${count}" -ge 2 ]; then
-        pass "ctrl+n created a second note (${count} note files)"
+    if [ "${count}" -eq 1 ]; then
+        pass "ctrl+n created a second window without persisting an empty note"
     else
-        fail "ctrl+n did not create a second note (${count} note files)"
+        fail "unexpected file count after opening a blank note (${count})"
     fi
 
     # Title promotion: # first line + Shift+Enter leaves the note body.
@@ -319,10 +319,10 @@ fi
     >"${TMP}/app-relaunch.log" 2>&1 &
 APP_PID=$!
 
-if line="$(wait_find 'Untitled' 5)"; then
-    pass "relaunch created a new note when no notes were open"
+if line="$(wait_find 'hello ui test' 5)"; then
+    pass "relaunch recalled the last used note"
 else
-    fail "relaunch did not create a new note after all notes were closed"
+    fail "relaunch did not recall the last used note"
 fi
 
 if note_contains 'hello ui test'; then

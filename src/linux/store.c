@@ -8,6 +8,8 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <string.h>
+#include <time.h>
+#include <stdlib.h>
 #include <sys/file.h>
 #include <unistd.h>
 
@@ -31,9 +33,35 @@ typedef struct {
     char *raw;
 } IniEntry;
 
-typedef struct {
+/* Preserve comments, order and unknown fields. Keys borrow their entries. */
+typedef struct Ini {
     GPtrArray *entries;
+    GHashTable *index;
+    gboolean dirty;
 } Ini;
+
+static guint ini_hash(gconstpointer data)
+{
+    const IniEntry *entry = data;
+    const char *p;
+    guint h = 5381;
+    for (p = entry->section; *p; ++p) h = h * 33 + g_ascii_tolower(*p);
+    for (p = entry->key; *p; ++p) h = h * 33 + g_ascii_tolower(*p);
+    return h;
+}
+
+static gboolean ini_equal(gconstpointer a, gconstpointer b)
+{
+    const IniEntry *left = a, *right = b;
+    return !g_ascii_strcasecmp(left->section, right->section) &&
+           !g_ascii_strcasecmp(left->key, right->key);
+}
+
+static IniEntry *ini_lookup(Ini *ini, const char *section, const char *key)
+{
+    IniEntry needle = { .section = (char *)section, .key = (char *)key };
+    return ini ? g_hash_table_lookup(ini->index, &needle) : NULL;
+}
 
 static void ini_entry_free(gpointer data)
 {
@@ -53,6 +81,7 @@ static Ini *ini_new(void)
     Ini *ini = g_new0(Ini, 1);
 
     ini->entries = g_ptr_array_new_with_free_func(ini_entry_free);
+    ini->index = g_hash_table_new(ini_hash, ini_equal);
     return ini;
 }
 
@@ -60,6 +89,7 @@ static void ini_free(Ini *ini)
 {
     if (!ini)
         return;
+    g_hash_table_destroy(ini->index);
     g_ptr_array_free(ini->entries, TRUE);
     g_free(ini);
 }
@@ -122,6 +152,8 @@ static Ini *ini_parse(const char *text)
                 entry->raw = g_strdup(line);
             }
         }
+        if (entry->key && !g_hash_table_contains(ini->index, entry))
+            g_hash_table_insert(ini->index, entry, entry);
         g_ptr_array_add(ini->entries, entry);
         g_free(line);
         if (!end)
@@ -134,18 +166,8 @@ static Ini *ini_parse(const char *text)
 
 static const char *ini_value(Ini *ini, const char *section, const char *key)
 {
-    guint i;
-
-    if (!ini)
-        return NULL;
-    for (i = 0; i < ini->entries->len; ++i) {
-        IniEntry *entry = g_ptr_array_index(ini->entries, i);
-
-        if (entry->key && ini_same(entry->section, section) &&
-            ini_same(entry->key, key))
-            return entry->value;
-    }
-    return NULL;
+    IniEntry *entry = ini_lookup(ini, section, key);
+    return entry ? entry->value : NULL;
 }
 
 static void ini_set(Ini *ini, const char *section, const char *key,
@@ -156,14 +178,17 @@ static void ini_set(Ini *ini, const char *section, const char *key,
     IniEntry *entry;
     guint i;
 
+    entry = ini_lookup(ini, section, key);
+    if (entry) {
+        if (g_strcmp0(entry->value, value) == 0) return;
+        g_free(entry->value);
+        entry->value = g_strdup(value ? value : "");
+        ini->dirty = TRUE;
+        return;
+    }
+    ini->dirty = TRUE;
     for (i = 0; i < ini->entries->len; ++i) {
         entry = g_ptr_array_index(ini->entries, i);
-        if (entry->key && ini_same(entry->section, section) &&
-            ini_same(entry->key, key)) {
-            g_free(entry->value);
-            entry->value = g_strdup(value ? value : "");
-            return;
-        }
         if (entry->section && ini_same(entry->section, section)) {
             have_section = TRUE;
             insert_at = (gssize)i + 1;
@@ -174,6 +199,7 @@ static void ini_set(Ini *ini, const char *section, const char *key,
     entry->section = g_strdup(section);
     entry->key = g_strdup(key);
     entry->value = g_strdup(value ? value : "");
+    g_hash_table_insert(ini->index, entry, entry);
     if (have_section) {
         g_ptr_array_insert(ini->entries, (guint)insert_at, entry);
         return;
@@ -201,14 +227,17 @@ static void ini_remove_key(Ini *ini, const char *section, const char *key)
 {
     gint i;
 
-    if (!ini)
+    if (!ini_lookup(ini, section, key))
         return;
     for (i = (gint)ini->entries->len - 1; i >= 0; --i) {
         IniEntry *entry = g_ptr_array_index(ini->entries, (guint)i);
 
         if (entry->key && ini_same(entry->section, section) &&
-            ini_same(entry->key, key))
+            ini_same(entry->key, key)) {
+            g_hash_table_remove(ini->index, entry);
+            ini->dirty = TRUE;
             g_ptr_array_remove_index(ini->entries, (guint)i);
+        }
     }
 }
 
@@ -221,8 +250,11 @@ static void ini_remove_section(Ini *ini, const char *section)
     for (i = (gint)ini->entries->len - 1; i >= 0; --i) {
         IniEntry *entry = g_ptr_array_index(ini->entries, (guint)i);
 
-        if (entry->section && ini_same(entry->section, section))
+        if (entry->section && ini_same(entry->section, section)) {
+            if (entry->key) g_hash_table_remove(ini->index, entry);
+            ini->dirty = TRUE;
             g_ptr_array_remove_index(ini->entries, (guint)i);
+        }
     }
 }
 
@@ -283,16 +315,17 @@ static Ini *ini_load_file(const char *path)
     Ini *ini;
     GStatBuf info;
 
-    if (!path || g_stat(path, &info) != 0 || info.st_size < 0 ||
-        (guint64)info.st_size > NOTE_READ_MAX)
-        return ini_new();
-    if (!g_file_get_contents(path, &data, &length, NULL))
-        return ini_new();
+    if (!path || g_stat(path, &info) != 0)
+        return errno == ENOENT ? ini_new() : NULL;
+    if (!S_ISREG(info.st_mode) || info.st_size < 0 ||
+        (guint64)info.st_size > NOTE_READ_MAX ||
+        !g_file_get_contents(path, &data, &length, NULL))
+        return NULL;
     {
         gsize text_length = 0;
         char *text = decode_ini(data, length, &text_length);
 
-        ini = text ? ini_parse(text) : ini_new();
+        ini = text && g_utf8_validate(text, (gssize)text_length, NULL) ? ini_parse(text) : NULL;
         g_free(text);
     }
     g_free(data);
@@ -316,6 +349,7 @@ static gboolean ini_write_file(Store *store, Ini *ini, GError **err)
     g_string_append_c(bytes, (char)0xfe);
     g_string_append_len(bytes, utf16, (gssize)utf16_length);
     ok = write_atomic(store->notes_ini, bytes->str, bytes->len, err);
+    if (ok) ini->dirty = FALSE;
     g_string_free(bytes, TRUE);
     g_free(utf16);
     return ok;
@@ -442,25 +476,8 @@ static void set_file_error(GError **err, int error_code, const char *action, con
 /* Scrive file in modo atomico con fallback diretto. */
 static gboolean write_atomic(const char *path, const char *data, gsize length, GError **err)
 {
-    char *temporary = g_strconcat(path, ".tmp", NULL);
-    GError *local = NULL;
-    gboolean written = FALSE;
-
-    if (g_file_set_contents(temporary, data ? data : "", (gssize)length, &local)) {
-        if (g_rename(temporary, path) == 0)
-            written = TRUE;
-        else
-            (void)g_unlink(temporary);
-    } else {
-        (void)g_unlink(temporary);
-    }
-    g_clear_error(&local);
-    g_free(temporary);
-
-    /* Fallback diretto se rename atomico fallisce. */
-    if (!written)
-        written = g_file_set_contents(path, data ? data : "", (gssize)length, err);
-    return written;
+    return g_file_set_contents_full(path, data ? data : "", (gssize)length,
+        G_FILE_SET_CONTENTS_CONSISTENT | G_FILE_SET_CONTENTS_DURABLE, 0600, err);
 }
 
 /* Legge file, rimuovendo il BOM UTF-8 se richiesto. */
@@ -471,13 +488,16 @@ static char *read_file(const char *path, gboolean strip_bom)
     GError *error = NULL;
     GStatBuf info;
 
-    if (g_stat(path, &info) != 0)
-        return NULL;
-    if (info.st_size < 0 || (guint64)info.st_size > NOTE_READ_MAX)
+    if (g_lstat(path, &info) != 0 || !S_ISREG(info.st_mode) ||
+        info.st_size < 0 || (guint64)info.st_size > NOTE_READ_MAX)
         return NULL;
 
     if (!g_file_get_contents(path, &contents, &length, &error)) {
         g_clear_error(&error);
+        return NULL;
+    }
+    if (length > NOTE_READ_MAX || memchr(contents, 0, length)) {
+        g_free(contents);
         return NULL;
     }
     if (strip_bom && length >= 3 &&
@@ -560,15 +580,20 @@ static void normalize_newlines(char *text)
 static glong text_utf16_units(const char *text)
 {
     glong units = 0;
-    gunichar2 *utf16;
-
-    if (text == NULL)
-        return 0;
-    utf16 = g_utf8_to_utf16(text, -1, NULL, &units, NULL);
-    if (utf16 == NULL)
-        return -1;
-    g_free(utf16);
+    for (const guchar *p = (const guchar *)text; p && *p; ++p) {
+        if ((*p & 0xc0) != 0x80) units += 1 + (*p >= 0xf0);
+    }
     return units;
+}
+
+static void remember_write(Note *note, const GStatBuf *info)
+{
+    struct tm day;
+    note->persisted = TRUE;
+    note->written_sec = info->st_mtim.tv_sec;
+    note->written_nsec = info->st_mtim.tv_nsec;
+    note->edited = localtime_r(&info->st_mtime, &day) ?
+        (day.tm_year + 1900) * 10000 + (day.tm_mon + 1) * 100 + day.tm_mday : note->created;
 }
 
 static gboolean text_is_blank(const char *text)
@@ -682,58 +707,41 @@ static gint tag_compare(gconstpointer a, gconstpointer b)
     return tags_compare(left, right);
 }
 
-/* Salva metadati di tutte le note in notes.ini (UTF-16LE con BOM). */
-static gboolean save_ini(Store *store, GError **err)
+/* Update the changed section only. A body edit usually leaves notes.ini untouched. */
+static gboolean save_ini(Store *store, Note *note, GError **err)
 {
-    Ini *ini = ini_load_file(store->notes_ini);
-    gboolean ok;
-    guint i;
-
+    Ini *ini = store->metadata;
     ini_remove_key(ini, "app", "archive.path");
-    for (i = 0; i < store->notes->len; ++i) {
-        Note *note = g_ptr_array_index(store->notes, i);
+    ini_set_int(ini, note->id, "x", note->x);
+    ini_set_int(ini, note->id, "y", note->y);
+    ini_set_int(ini, note->id, "width", note->w);
+    ini_set_int(ini, note->id, "height", note->h);
+    ini_set_int(ini, note->id, "color", note->color);
+    ini_set_int(ini, note->id, "palette", note->palette);
+    ini_set_int(ini, note->id, "size", note->size);
+    ini_set_int(ini, note->id, "opacity", note->opacity);
+    ini_set_bool(ini, note->id, "open", note->open);
+    ini_set_bool(ini, note->id, "collapsed", note->collapsed);
+    ini_set_bool(ini, note->id, "has_title", note->has_title);
+    ini_set_bool(ini, note->id, "custom_ink", note->custom_ink);
+    ini_set_bool(ini, note->id, "scroll", note->scrolling);
+    ini_set(ini, note->id, "tags", note->tags ? note->tags : "");
+    {
+        char date[16];
 
-        ini_set_int(ini, note->id, "x", note->x);
-        ini_set_int(ini, note->id, "y", note->y);
-        ini_set_int(ini, note->id, "width", note->w);
-        ini_set_int(ini, note->id, "height", note->h);
-        ini_set_int(ini, note->id, "color", note->color);
-        ini_set_int(ini, note->id, "palette", note->palette);
-        ini_set_int(ini, note->id, "size", note->size);
-        ini_set_int(ini, note->id, "opacity", note->opacity);
-        ini_set_bool(ini, note->id, "open", note->open);
-        ini_set_bool(ini, note->id, "collapsed", note->collapsed);
-        ini_set_bool(ini, note->id, "has_title", note->has_title);
-        ini_set_bool(ini, note->id, "custom_ink", note->custom_ink);
-        ini_set_bool(ini, note->id, "scroll", note->scrolling);
-        ini_set(ini, note->id, "tags", note->tags ? note->tags : "");
-        {
-            char date[16];
-
-            g_snprintf(date, sizeof(date), "%08u", note->date);
-            ini_set(ini, note->id, "calendar_date", date);
-        }
-        ini_remove_key(ini, note->id, "w");
-        ini_remove_key(ini, note->id, "h");
+        g_snprintf(date, sizeof(date), "%08u", note->date);
+        ini_set(ini, note->id, "calendar_date", date);
     }
-    ok = ini_write_file(store, ini, err);
-    ini_free(ini);
-    return ok;
+    ini_remove_key(ini, note->id, "w");
+    ini_remove_key(ini, note->id, "h");
+    return !ini->dirty || ini_write_file(store, ini, err);
 }
 
-/* Rimuove gruppo INI di una nota. */
 static gboolean remove_ini_group(Store *store, const char *id, GError **err)
 {
-    Ini *ini;
-    gboolean ok;
-
-    if (!g_file_test(store->notes_ini, G_FILE_TEST_EXISTS))
-        return TRUE;
-    ini = ini_load_file(store->notes_ini);
+    Ini *ini = store->metadata;
     ini_remove_section(ini, id);
-    ok = ini_write_file(store, ini, err);
-    ini_free(ini);
-    return ok;
+    return !ini->dirty || ini_write_file(store, ini, err);
 }
 
 /* Cancella file txt/rtf di una nota. */
@@ -814,7 +822,21 @@ char *store_default_config_dir(void)
 }
 
 /* Apre store e carica note da archivio. */
-Store *store_open(const char *archive_dir, const char *config_dir, GError **err)
+static int archive_lock(const char *path, GError **err)
+{
+    g_autofree char *lock = g_build_filename(path, ".jotila.lock", NULL);
+    int fd = open(lock, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (fd < 0) set_file_error(err, errno, "Failed to open archive lock", path);
+    else if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
+        set_file_error(err, errno, "The archive is already open", path);
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+static Store *open_locked(const char *archive_dir, const char *config_dir,
+                          int held_lock, GError **err)
 {
     Store *store;
     Ini *ini;
@@ -831,7 +853,9 @@ Store *store_open(const char *archive_dir, const char *config_dir, GError **err)
     store->lock_fd = -1;
     store->session_palette = -1;
     store->config_dir = config_dir ? g_strdup(config_dir) : store_default_config_dir();
-    store->portable = portable_base_dir() != NULL;
+    char *portable = portable_base_dir();
+    store->portable = portable != NULL;
+    g_free(portable);
     store->archive_path_file = g_build_filename(store->config_dir, "archive.path", NULL);
     store->notes = g_ptr_array_new_with_free_func(note_free);
 
@@ -882,50 +906,48 @@ Store *store_open(const char *archive_dir, const char *config_dir, GError **err)
         return NULL;
     }
 
-    /* Blocco compatibile con il file .jotila.lock di macOS. */
-    {
-        char *lock_path = g_build_filename(store->archive_dir, ".jotila.lock", NULL);
-        int fd = open(lock_path, O_RDWR | O_CREAT, 0600);
-        int error_code = errno;
-
-        g_free(lock_path);
-        if (fd < 0) {
-            set_file_error(err, error_code, "Failed to open archive lock", store->archive_dir);
-            store_free(store);
-            return NULL;
-        }
-        if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
-            error_code = errno;
-            close(fd);
-            set_file_error(err, error_code, "The archive is already open", store->archive_dir);
-            store_free(store);
-            return NULL;
-        }
-        store->lock_fd = fd;
+    store->lock_fd = held_lock < 0 ? archive_lock(store->archive_dir, err) :
+                                    fcntl(held_lock, F_DUPFD_CLOEXEC, 0);
+    if (store->lock_fd < 0) {
+        if (held_lock >= 0) set_file_error(err, errno, "Cannot retain archive lock", archive_dir);
+        store_free(store);
+        return NULL;
     }
 
     store->notes_ini = g_build_filename(store->archive_dir, "notes.ini", NULL);
 
     /* I metadati vivono dentro l'archivio, come su Windows e macOS. Migra il
        vecchio notes.ini locale alla prima apertura. */
-    if (!g_file_test(store->notes_ini, G_FILE_TEST_EXISTS)) {
+    if (held_lock < 0 && !g_file_test(store->notes_ini, G_FILE_TEST_EXISTS)) {
         char *legacy = g_build_filename(store->config_dir, "notes.ini", NULL);
 
         if (g_file_test(legacy, G_FILE_TEST_IS_REGULAR)) {
             Ini *old = ini_load_file(legacy);
 
-            ini_remove_key(old, "app", "archive.path");
-            (void)ini_write_file(store, old, NULL);
-            ini_free(old);
+            if (old) {
+                ini_remove_key(old, "app", "archive.path");
+                gboolean migrated = ini_write_file(store, old, err);
+                ini_free(old);
+                if (!migrated) {
+                    g_free(legacy);
+                    store_free(store);
+                    return NULL;
+                }
+            }
         }
         g_free(legacy);
     }
 
     ini = ini_load_file(store->notes_ini);
-
+    if (!ini) {
+        g_set_error_literal(err, G_FILE_ERROR, G_FILE_ERROR_FAILED,
+                            "Cannot read notes.ini. The original file has been kept.");
+        store_free(store);
+        return NULL;
+    }
+    store->metadata = ini;
     directory = g_dir_open(store->archive_dir, 0, err);
     if (!directory) {
-        ini_free(ini);
         store_free(store);
         return NULL;
     }
@@ -935,8 +957,7 @@ Store *store_open(const char *archive_dir, const char *config_dir, GError **err)
         char *path;
         char *id;
         char *text;
-        char *rtf_path;
-        char *rtf;
+        GStatBuf file_info;
         guint32 created;
         Note *note;
 
@@ -951,7 +972,7 @@ Store *store_open(const char *archive_dir, const char *config_dir, GError **err)
         created = created_from_id(id);
 
         path = g_build_filename(store->archive_dir, name, NULL);
-        if (!g_file_test(path, G_FILE_TEST_IS_REGULAR)) {
+        if (g_lstat(path, &file_info) != 0 || !S_ISREG(file_info.st_mode)) {
             g_free(path);
             g_free(id);
             continue;
@@ -978,7 +999,6 @@ Store *store_open(const char *archive_dir, const char *config_dir, GError **err)
             g_free(text);
             g_set_error_literal(err, G_FILE_ERROR, G_FILE_ERROR_NOMEM, "Not enough memory");
             g_dir_close(directory);
-            ini_free(ini);
             store_free(store);
             return NULL;
         }
@@ -986,6 +1006,7 @@ Store *store_open(const char *archive_dir, const char *config_dir, GError **err)
         g_free(note->text);
         note->text = text;
         note->created = created;
+        remember_write(note, &file_info);
 
         g_free(note->tags);
         note->tags = g_strdup(ini_value(ini, id, "tags") ? ini_value(ini, id, "tags") : "");
@@ -1056,21 +1077,12 @@ Store *store_open(const char *archive_dir, const char *config_dir, GError **err)
             note->date = date > 0 && date_valid((unsigned)date) ? (guint32)date : 0;
         }
 
-        /* Windows elimina i file delle note vuote al caricamento. */
+        /* A scan must never delete files, including legacy blank notes. */
         if (text_is_blank(note->text) &&
             (note->title == NULL || text_is_blank(note->title))) {
-            (void)remove_note_files(store, id, NULL);
             note_free(note);
             g_free(id);
             continue;
-        }
-
-        rtf_path = note_file_path(store, id, "rtf");
-        rtf = read_file(rtf_path, FALSE);
-        g_free(rtf_path);
-        if (rtf) {
-            g_free(note->rtf);
-            note->rtf = rtf;
         }
 
         g_ptr_array_add(store->notes, note);
@@ -1078,9 +1090,107 @@ Store *store_open(const char *archive_dir, const char *config_dir, GError **err)
     }
 
     g_dir_close(directory);
-    ini_free(ini);
     g_ptr_array_sort(store->notes, note_id_compare);
     return store;
+}
+
+Store *store_open(const char *archive_dir, const char *config_dir, GError **err)
+{
+    return open_locked(archive_dir, config_dir, -1, err);
+}
+
+/* Bound memory even for large archives. Compare again before removing a
+   source: files changed by another editor must remain in the old folder. */
+static gboolean files_equal(const char *left, const char *right)
+{
+    g_autoptr(GFile) a = g_file_new_for_path(left);
+    g_autoptr(GFile) b = g_file_new_for_path(right);
+    g_autoptr(GFileInputStream) x = g_file_read(a, NULL, NULL);
+    g_autoptr(GFileInputStream) y = g_file_read(b, NULL, NULL);
+    char first[16384], second[16384];
+    gsize n, m;
+    if (!x || !y) return FALSE;
+    do {
+        if (!g_input_stream_read_all(G_INPUT_STREAM(x), first, sizeof(first), &n, NULL, NULL) ||
+            !g_input_stream_read_all(G_INPUT_STREAM(y), second, sizeof(second), &m, NULL, NULL) ||
+            n != m || memcmp(first, second, n)) return FALSE;
+    } while (n == sizeof(first));
+    return TRUE;
+}
+
+static gboolean copy_archive(const char *source, const char *target,
+                             GPtrArray *copied, GError **err)
+{
+    g_autoptr(GDir) dest = g_dir_open(target, 0, err);
+    const char *name;
+    if (!dest) return FALSE;
+    while ((name = g_dir_read_name(dest))) {
+        if (!strcmp(name, ".jotila.lock")) continue;
+        g_set_error_literal(err, G_FILE_ERROR, G_FILE_ERROR_EXIST, "Choose an empty folder.");
+        return FALSE;
+    }
+    g_autoptr(GDir) dir = g_dir_open(source, 0, err);
+    if (!dir) return FALSE;
+    while ((name = g_dir_read_name(dir))) {
+        if (strcmp(name, "notes.ini")) {
+            if (!g_str_has_suffix(name, ".txt") && !g_str_has_suffix(name, ".rtf")) continue;
+            g_autofree char *id = g_strndup(name, strlen(name) - 4);
+            if (!note_id_supported(id)) continue;
+        }
+        g_autoptr(GFile) from = g_file_new_build_filename(source, name, NULL);
+        g_autoptr(GFile) to = g_file_new_build_filename(target, name, NULL);
+        if (g_file_query_file_type(from, G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, NULL) != G_FILE_TYPE_REGULAR) {
+            g_set_error(err, G_FILE_ERROR, G_FILE_ERROR_INVAL, "Cannot transfer '%s'", name);
+            return FALSE;
+        }
+        if (!g_file_copy(from, to, G_FILE_COPY_NOFOLLOW_SYMLINKS, NULL, NULL, NULL, err)) return FALSE;
+        g_ptr_array_add(copied, g_strdup(name));
+        if (!files_equal(g_file_peek_path(from), g_file_peek_path(to))) {
+            g_set_error(err, G_FILE_ERROR, G_FILE_ERROR_IO, "Cannot verify '%s'", name);
+            return FALSE;
+        }
+    }
+    return TRUE;
+}
+
+/* NULL reloads the same archive under its existing lock. For a transfer
+   the old snapshot stays live until the new location is durable. */
+Store *store_switch(Store *current, const char *path, gboolean move,
+                    gboolean *copies_left, GError **err)
+{
+    *copies_left = FALSE;
+    if (!path) return open_locked(current->archive_dir, current->config_dir, current->lock_fd, err);
+    g_autofree char *source = realpath(current->archive_dir, NULL);
+    g_autofree char *target = realpath(path, NULL);
+    if (!source || !target) {
+        set_file_error(err, errno, "Cannot resolve archive directory", path);
+        return NULL;
+    }
+    if (!strcmp(source, target) || (move &&
+        ((g_str_has_prefix(target, source) && target[strlen(source)] == '/') ||
+         (g_str_has_prefix(source, target) && source[strlen(target)] == '/') ||
+         !strcmp(source, "/") || !strcmp(target, "/")))) {
+        g_set_error_literal(err, G_FILE_ERROR, G_FILE_ERROR_INVAL, "Choose a separate archive folder.");
+        return NULL;
+    }
+    int lock = archive_lock(target, err);
+    if (lock < 0) return NULL;
+    Store *next = NULL;
+    g_autoptr(GPtrArray) copied = g_ptr_array_new_with_free_func(g_free);
+    if (!move || copy_archive(source, target, copied, err))
+        next = open_locked(target, current->config_dir, lock, err);
+    if (next && !write_archive_path(next, target, err)) {
+        store_free(next);
+        next = NULL;
+    }
+    for (guint i = 0; i < copied->len; ++i) {
+        const char *name = g_ptr_array_index(copied, i);
+        g_autofree char *a = g_build_filename(source, name, NULL);
+        g_autofree char *b = g_build_filename(target, name, NULL);
+        if (!files_equal(a, b) || g_unlink(next ? a : b) != 0) *copies_left = TRUE;
+    }
+    close(lock);
+    return next;
 }
 
 /* Libera store e note. */
@@ -1091,9 +1201,9 @@ void store_free(Store *store)
     if (store->notes)
         g_ptr_array_free(store->notes, TRUE);
     if (store->lock_fd >= 0) {
-        (void)flock(store->lock_fd, LOCK_UN);
         close(store->lock_fd);
     }
+    ini_free(store->metadata);
     g_free(store->archive_dir);
     g_free(store->config_dir);
     g_free(store->notes_ini);
@@ -1202,16 +1312,7 @@ Note *store_new(Store *store, const char *text)
     }
     g_free(note->text);
     note->text = g_strdup(text ? text : "");
-    {
-        GDateTime *today = g_date_time_new_now_local();
-
-        if (today != NULL) {
-            note->created = (guint32)(g_date_time_get_year(today) * 10000 +
-                                      g_date_time_get_month(today) * 100 +
-                                      g_date_time_get_day_of_month(today));
-            g_date_time_unref(today);
-        }
-    }
+    note->created = created_from_id(id);
 
     {
         int palette = palette_clamp(store_app_get_int(store, "palette", 0));
@@ -1304,44 +1405,69 @@ static char *encode_txt(const Note *note)
     return g_string_free(content, FALSE);
 }
 
-gboolean store_save(Store *store, Note *note, GError **err)
+void store_load_rich(Store *store, Note *note)
 {
-    char *path;
-    gboolean ok;
+    if (!note->rtf && note->persisted) {
+        char *path = note_file_path(store, note->id, "rtf");
+        note->rtf = read_file(path, FALSE);
+        g_free(path);
+    }
+}
 
+gboolean store_flush(Store *store, Note *note, GError **err)
+{
+    GStatBuf info;
     if (!store || !note || !note->id) {
         g_set_error_literal(err, G_FILE_ERROR, G_FILE_ERROR_INVAL, "Invalid note");
         return FALSE;
     }
-
-    if (note->text && text_utf16_units(note->text) > (glong)NOTE_TEXT_MAX) {
+    if (!note->text_dirty && !note->rich_dirty && note->persisted)
+        return save_ini(store, note, err);
+    if (text_utf16_units(note->text) > (glong)NOTE_TEXT_MAX) {
         g_set_error_literal(err, G_FILE_ERROR, G_FILE_ERROR_INVAL,
-                            "Note text exceeds 16 MB");
+                            "The note exceeds the text limit.");
         return FALSE;
     }
-
-    /* RTF prima del TXT: se la coppia viene interrotta, il lettore scarta
-       l'RTF non coerente e usa il TXT autorevole. */
-    if (note->rtf) {
-        path = note_file_path(store, note->id, "rtf");
-        ok = write_atomic(path, note->rtf, strlen(note->rtf), err);
-        g_free(path);
-        if (!ok)
+    if (!note->persisted && text_is_blank(note->text) && text_is_blank(note->title))
+        return TRUE;
+    g_autofree char *path = note_file_path(store, note->id, "txt");
+    gboolean exists = g_lstat(path, &info) == 0;
+    if ((exists && (!note->persisted || !S_ISREG(info.st_mode) ||
+         note->written_sec != info.st_mtim.tv_sec || note->written_nsec != info.st_mtim.tv_nsec)) ||
+        (!exists && (note->persisted || errno != ENOENT))) {
+        g_set_error_literal(err, G_FILE_ERROR, G_FILE_ERROR_FAILED,
+                            "The file changed outside Jotilla. The original was kept.");
+        return FALSE;
+    }
+    if (text_is_blank(note->text) && text_is_blank(note->title)) {
+        if (!remove_note_files(store, note->id, err)) return FALSE;
+        note->date = note->edited = 0;
+        note->persisted = note->text_dirty = note->rich_dirty = FALSE;
+        return remove_ini_group(store, note->id, err);
+    }
+    /* A reader only accepts formatting that matches the authoritative TXT. */
+    if (note->rich_dirty && note->rtf) {
+        g_autofree char *rich = note_file_path(store, note->id, "rtf");
+        if (!write_atomic(rich, note->rtf, strlen(note->rtf), err)) return FALSE;
+    }
+    note->rich_dirty = FALSE;
+    if (note->text_dirty || !note->persisted) {
+        g_autofree char *content = encode_txt(note);
+        if (!write_atomic(path, content, strlen(content), err)) return FALSE;
+        if (g_stat(path, &info) != 0) {
+            set_file_error(err, errno, "Cannot verify saved note", path);
             return FALSE;
+        }
+        remember_write(note, &info);
+        note->text_dirty = FALSE;
     }
+    return save_ini(store, note, err);
+}
 
-    {
-        char *content = encode_txt(note);
-
-        path = note_file_path(store, note->id, "txt");
-        ok = write_atomic(path, content, strlen(content), err);
-        g_free(content);
-        g_free(path);
-    }
-    if (!ok)
-        return FALSE;
-
-    return save_ini(store, err);
+gboolean store_save(Store *store, Note *note, GError **err)
+{
+    if (note) note->text_dirty = note->rich_dirty = TRUE;
+    return store_flush(store, note, err);
 }
 
 /* Elimina nota e suoi file. */
@@ -1369,8 +1495,9 @@ gboolean store_delete(Store *store, const char *id, GError **err)
     if (!remove_note_files(store, id, err))
         return FALSE;
 
-    (void)g_ptr_array_remove_index(store->notes, (guint)index);
-    return remove_ini_group(store, id, err);
+    if (!remove_ini_group(store, id, err)) return FALSE;
+    g_ptr_array_remove_index(store->notes, (guint)index);
+    return TRUE;
 }
 
 typedef struct {
@@ -1519,6 +1646,7 @@ GPtrArray *store_search(Store *store, const char *query, const char *tag, GError
         gboolean matched = TRUE;
         guint j;
 
+        if (!note->persisted) continue;
         if (tag && !tags_contains(note->tags ? note->tags : "", tag))
             continue;
 
@@ -1537,8 +1665,13 @@ GPtrArray *store_search(Store *store, const char *query, const char *tag, GError
                 }
             } else {
                 /* Normalizza il testo solo al primo termine testuale. */
-                if (!folded)
-                    folded = fold_text(note->text ? note->text : "");
+                if (!folded) {
+                    if (note->has_title && note->title) {
+                        char *both = g_strconcat(note->title, "\n", note->text, NULL);
+                        folded = fold_text(both);
+                        g_free(both);
+                    } else folded = fold_text(note->text);
+                }
                 if (!folded || !strstr(folded, term->value)) {
                     matched = FALSE;
                     break;
@@ -1671,77 +1804,33 @@ char *store_tag_counts(Store *store)
     return result;
 }
 
-/* Legge un intero dalla sezione [app] di notes.ini. */
 int store_app_get_int(Store *store, const char *key, int fallback)
 {
-    Ini *ini;
-    gint value;
-
-    if (!store || !key)
-        return fallback;
-    ini = ini_load_file(store->notes_ini);
-    value = ini_int(ini, "app", key, fallback);
-    ini_free(ini);
-    return value;
+    return store && key ? ini_int(store->metadata, "app", key, fallback) : fallback;
 }
 
-/* Scrive un intero nella sezione [app], conservando le altre chiavi. */
 void store_app_set_int(Store *store, const char *key, int value)
 {
-    Ini *ini;
-
-    if (!store || !key)
-        return;
-    ini = ini_load_file(store->notes_ini);
-    ini_set_int(ini, "app", key, value);
-    (void)ini_write_file(store, ini, NULL);
-    ini_free(ini);
+    if (!store || !key) return;
+    ini_set_int(store->metadata, "app", key, value);
+    if (store->metadata->dirty) (void)ini_write_file(store, store->metadata, NULL);
 }
 
-/* Legge una stringa dalla sezione [app] di notes.ini. */
 char *store_app_get_string(Store *store, const char *key)
 {
-    Ini *ini;
-    const char *value;
-    char *result = NULL;
-
-    if (!store || !key)
-        return NULL;
-    ini = ini_load_file(store->notes_ini);
-    value = ini_value(ini, "app", key);
-    if (value)
-        result = g_strdup(value);
-    ini_free(ini);
-    return result;
+    return store && key ? g_strdup(ini_value(store->metadata, "app", key)) : NULL;
 }
 
-/* Scrive una stringa nella sezione [app], conservando le altre chiavi. */
 gboolean store_app_set_string(Store *store, const char *key, const char *value)
 {
-    Ini *ini;
-    gboolean ok;
-
-    if (!store || !key)
-        return FALSE;
-    ini = ini_load_file(store->notes_ini);
-    ini_set(ini, "app", key, value ? value : "");
-    ok = ini_write_file(store, ini, NULL);
-    ini_free(ini);
-    return ok;
+    if (!store || !key) return FALSE;
+    ini_set(store->metadata, "app", key, value ? value : "");
+    return !store->metadata->dirty || ini_write_file(store, store->metadata, NULL);
 }
 
-/* Il percorso dell'archivio resta nella configurazione locale della macchina. */
-void store_set_archive_path(Store *store, const char *path)
+gboolean store_set_archive_path(Store *store, const char *path)
 {
-    Ini *ini;
-
-    if (!store || !path)
-        return;
-    (void)write_archive_path(store, path, NULL);
-    ini = ini_load_file(store->notes_ini);
-    ini_remove_key(ini, "app", "archive.path");
-    (void)ini_write_file(store, ini, NULL);
-    ini_free(ini);
+    return store && path && write_archive_path(store, path, NULL);
 }
 
 /* Imposta tag normalizzati e salva. */
@@ -1754,9 +1843,14 @@ gboolean store_set_tags(Store *store, Note *note, const char *raw)
     normalized = tags_normalize(raw ? raw : "");
     if (!normalized)
         return FALSE;
-    g_free(note->tags);
+    char *old = note->tags;
     note->tags = normalized;
-    (void)store_save(store, note, NULL);
+    if (!store_flush(store, note, NULL)) {
+        note->tags = old;
+        g_free(normalized);
+        return FALSE;
+    }
+    g_free(old);
     return TRUE;
 }
 
@@ -1768,8 +1862,10 @@ void store_set_date(Store *store, Note *note, guint32 date)
     if (text_is_blank(note->text) &&
         (note->title == NULL || text_is_blank(note->title)))
         return;
+    if (date && !date_valid(date)) return;
+    guint32 previous = note->date;
     note->date = date;
-    (void)store_save(store, note, NULL);
+    if (!store_flush(store, note, NULL)) note->date = previous;
 }
 
 /* Restituisce directory archivio. */

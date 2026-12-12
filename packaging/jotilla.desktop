@@ -2,9 +2,18 @@
 Type=Application
 Name=Jotilla
 Comment=Sticky notes on silicon
-Exec=jotilla %U
+Exec=jotilla
 Icon=jotilla
 Terminal=false
 Categories=Utility;TextEditor;Office;
 StartupWMClass=Jotilla
 Keywords=notes;sticky;checklist;
+Actions=New;Search;
+
+[Desktop Action New]
+Name=New note
+Exec=jotilla --new
+
+[Desktop Action Search]
+Name=Search notes
+Exec=jotilla --search

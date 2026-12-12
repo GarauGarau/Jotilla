@@ -3,6 +3,7 @@
 #include <glib.h>
 #include <glib/gstdio.h>
 #include <string.h>
+#include <utime.h>
 
 #include "date.h"
 #include "tags.h"
@@ -669,7 +670,7 @@ static void test_archive_lock_and_blank_notes(void) {
     g_assert_no_error(err);
     g_assert_nonnull(first);
     g_assert_cmpuint(first->notes->len, ==, 0);
-    g_assert_false(g_file_test(blank, G_FILE_TEST_EXISTS));
+    g_assert_true(g_file_test(blank, G_FILE_TEST_EXISTS));
 
     second = store_open(archive, config_b, &err);
     g_assert_null(second);
@@ -689,6 +690,77 @@ static void test_archive_lock_and_blank_notes(void) {
     g_free(archive);
     g_free(config_a);
     g_free(config_b);
+}
+
+static void test_edit_days_and_transfer(void) {
+    GError *err = NULL;
+    g_autofree char *root = g_dir_make_tmp("jotilla-days-XXXXXX", &err);
+    g_autofree char *a = g_build_filename(root, "first", NULL);
+    g_autofree char *b = g_build_filename(root, "second", NULL);
+    g_autofree char *cfg = g_build_filename(root, "config", NULL);
+    const char *id = "note-2001-02-01_10-10-10-000-001";
+    g_autofree char *path = g_build_filename(a, "note-2001-02-01_10-10-10-000-001.txt", NULL);
+    g_autofree char *other = g_build_filename(a, "private.txt", NULL);
+    g_autofree char *busy = g_build_filename(b, "unrelated", NULL);
+    struct utimbuf stamp = { 1078056000, 1078056000 };
+    gboolean left;
+    GStatBuf before, after;
+    g_assert_no_error(err);
+    g_assert_cmpint(g_mkdir(a, 0700), ==, 0);
+    g_assert_cmpint(g_mkdir(b, 0700), ==, 0);
+    g_assert_true(g_file_set_contents(other, "leave this file", -1, &err));
+    g_assert_true(g_file_set_contents(path, "old body", -1, &err));
+    g_assert_cmpint(g_utime(path, &stamp), ==, 0);
+    Store *store = store_open(a, cfg, &err);
+    g_assert_no_error(err);
+    Note *note = store_get(store, id);
+    g_assert_nonnull(note);
+    g_assert_cmpuint(note->created, ==, 20010201);
+    g_assert_cmpuint(note->edited, ==, 20040229);
+    store_set_date(store, note, 20280229);
+    g_assert_true(store_set_tags(store, note, "work"));
+    g_assert_cmpint(g_stat(path, &before), ==, 0);
+    g_assert_cmpint(before.st_mtime, ==, stamp.modtime);
+    Note *empty = store_new(store, "");
+    g_assert_false(empty->persisted);
+    g_assert_true(g_file_set_contents(busy, "occupied", -1, &err));
+    g_assert_null(store_switch(store, b, TRUE, &left, &err));
+    g_assert_nonnull(err);
+    g_clear_error(&err);
+    g_assert_cmpint(g_unlink(busy), ==, 0);
+    g_assert_cmpint(g_mkdir(store->archive_path_file, 0700), ==, 0);
+    g_assert_null(store_switch(store, b, TRUE, &left, &err));
+    g_assert_nonnull(err);
+    g_clear_error(&err);
+    g_assert_true(g_file_test(path, G_FILE_TEST_EXISTS));
+    g_assert_cmpint(g_rmdir(store->archive_path_file), ==, 0);
+    Store *moved = store_switch(store, b, TRUE, &left, &err);
+    g_assert_no_error(err);
+    g_assert_nonnull(moved);
+    g_assert_false(left);
+    g_assert_false(g_file_test(path, G_FILE_TEST_EXISTS));
+    g_assert_true(g_file_test(other, G_FILE_TEST_EXISTS));
+    store_free(store);
+    note = store_get(moved, id);
+    g_assert_nonnull(note);
+    g_assert_cmpuint(note->edited, ==, 20040229);
+    g_assert_cmpuint(note->date, ==, 20280229);
+    g_assert_cmpint(g_stat(moved->notes_ini, &before), ==, 0);
+    g_free(note->text);
+    note->text = g_strdup("new body");
+    g_assert_true(store_save(moved, note, &err));
+    g_assert_cmpuint(note->edited, !=, 20040229);
+    g_assert_cmpuint(note->date, ==, 20280229);
+    g_assert_cmpint(g_stat(moved->notes_ini, &after), ==, 0);
+    g_assert_cmpuint(before.st_ino, ==, after.st_ino);
+    note->has_title = TRUE;
+    note->title = g_strdup("Riunione");
+    g_assert_true(store_save(moved, note, &err));
+    GPtrArray *hits = store_search(moved, "riunione", NULL, &err);
+    g_assert_cmpuint(hits->len, ==, 1);
+    g_ptr_array_free(hits, TRUE);
+    store_free(moved);
+    remove_tree(root);
 }
 
 static void test_unavailable_archive_path(void) {
@@ -789,6 +861,7 @@ int main(int argc, char **argv) {
     g_test_add_func("/core/macos_uuid_archive", test_macos_uuid_archive);
     g_test_add_func("/core/archive_lock_blank_notes", test_archive_lock_and_blank_notes);
     g_test_add_func("/core/unavailable_archive_path", test_unavailable_archive_path);
+    g_test_add_func("/core/edit_days_and_transfer", test_edit_days_and_transfer);
     g_test_add_func("/core/scrolling_settings", test_scrolling_settings);
 
     return g_test_run();

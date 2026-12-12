@@ -18,9 +18,6 @@
 #include "date.h"
 #include "tags.h"
 
-/* La funzione puo' essere assente in build parziali dell'archivio. */
-extern void archive_window_focus_search(GtkWidget *window) __attribute__((weak));
-
 typedef struct {
     NoteChangedFunc fn;
     gpointer data;
@@ -181,6 +178,7 @@ static void touch(GtkWidget *window)
 {
     if (GPOINTER_TO_INT(g_object_get_data(G_OBJECT(window), "destroyed")))
         return;
+    g_object_set_data(G_OBJECT(window), "editor-dirty", GINT_TO_POINTER(1));
     g_object_set_data(G_OBJECT(window), "dirty", GINT_TO_POINTER(1));
     schedule_save(window);
 }
@@ -479,13 +477,14 @@ static gboolean save_now(GtkWidget *window)
     Note *note = window_note(window);
     GtkTextView *view = window_view(window);
     gboolean saved = TRUE;
+    gboolean changed = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(window), "editor-dirty"));
 
     if (GPOINTER_TO_INT(g_object_get_data(G_OBJECT(window), "destroyed")))
         return TRUE;
     if (store == NULL || note == NULL)
         return TRUE;
 
-    if (view != NULL) {
+    if (view != NULL && changed) {
         GtkTextBuffer *buffer = gtk_text_view_get_buffer(view);
         if (buffer != NULL) {
             GtkTextIter start, end;
@@ -494,12 +493,17 @@ static gboolean save_now(GtkWidget *window)
 
             gtk_text_buffer_get_bounds(buffer, &start, &end);
             text = gtk_text_buffer_get_text(buffer, &start, &end, FALSE);
-            g_free(note->text);
-            note->text = text != NULL ? text : g_strdup("");
-
+            if (g_strcmp0(text, note->text)) {
+                g_free(note->text);
+                note->text = text;
+                note->text_dirty = TRUE;
+            } else g_free(text);
             rtf = rtf_from_buffer(buffer);
-            g_free(note->rtf);
-            note->rtf = rtf != NULL ? rtf : g_strdup("");
+            if (g_strcmp0(rtf, note->rtf)) {
+                g_free(note->rtf);
+                note->rtf = rtf;
+                note->rich_dirty = TRUE;
+            } else g_free(rtf);
         }
     }
 
@@ -512,7 +516,7 @@ static gboolean save_now(GtkWidget *window)
             note->h = height;
 
         /* Su Wayland la posizione è gestita dal compositor */
-    if (!platform_is_wayland() && gtk_widget_get_window(window) != NULL) {
+        if (!platform_is_wayland() && gtk_widget_get_window(window) != NULL) {
             int x = 0, y = 0;
             gtk_window_get_position(GTK_WINDOW(window), &x, &y);
             note->x = x;
@@ -522,7 +526,7 @@ static gboolean save_now(GtkWidget *window)
 
     {
         GError *err = NULL;
-        saved = store_save(store, note, &err);
+        saved = store_flush(store, note, &err);
 
         if (!saved) {
             if (err != NULL) {
@@ -535,7 +539,8 @@ static gboolean save_now(GtkWidget *window)
         if (saved) {
             set_save_error(window, FALSE);
             g_object_set_data(G_OBJECT(window), "dirty", GINT_TO_POINTER(0));
-            if (!GPOINTER_TO_INT(g_object_get_data(G_OBJECT(window), "restoring")) &&
+            g_object_set_data(G_OBJECT(window), "editor-dirty", NULL);
+            if (changed && !GPOINTER_TO_INT(g_object_get_data(G_OBJECT(window), "restoring")) &&
                 note->rtf != NULL)
                 snapshot_push(window, note->rtf, snapshot_cursor(window));
         } else {
@@ -550,7 +555,7 @@ static gboolean save_now(GtkWidget *window)
 
     {
         ChangedHook *hook = g_object_get_data(G_OBJECT(window), "changed-hook");
-        if (hook != NULL && hook->fn != NULL)
+        if (saved && changed && hook != NULL && hook->fn != NULL)
             hook->fn(note, hook->data);
     }
     return saved;
@@ -681,7 +686,6 @@ static void snapshot_restore(GtkWidget *window, const UndoSnapshot *snap)
 {
     GtkTextView *view = window_view(window);
     GtkTextBuffer *buffer;
-    Note *note = window_note(window);
 
     if (snap == NULL || view == NULL)
         return;
@@ -706,11 +710,6 @@ static void snapshot_restore(GtkWidget *window, const UndoSnapshot *snap)
             pos = count;
         gtk_text_buffer_get_iter_at_offset(buffer, &iter, pos);
         gtk_text_buffer_place_cursor(buffer, &iter);
-    }
-
-    if (note != NULL) {
-        g_free(note->rtf);
-        note->rtf = g_strdup(snap->rtf != NULL ? snap->rtf : "");
     }
 
     g_object_set_data(G_OBJECT(window), "loading", GINT_TO_POINTER(0));
@@ -1268,6 +1267,7 @@ static void load_note(GtkWidget *window)
         return;
 
     ensure_tags(buffer);
+    store_load_rich(window_store(window), note);
 
     if (note->rtf != NULL && note->rtf[0] != '\0' &&
         !rtf_matches_text(note->rtf, note->text)) {
@@ -1345,7 +1345,7 @@ static void invoke_archive_search(GtkWidget *window)
 
     invoke_archive(window);
     archive = find_archive_window();
-    if (archive != NULL && archive_window_focus_search != NULL)
+    if (archive != NULL)
         archive_window_focus_search(archive);
 }
 
@@ -1957,6 +1957,7 @@ static void on_tags_activate(GtkMenuItem *item, gpointer data)
         if (gtk_dialog_run(GTK_DIALOG(dialog)) != GTK_RESPONSE_ACCEPT)
             break;
         if (store_set_tags(store, note, gtk_entry_get_text(GTK_ENTRY(entry)))) {
+            touch(window);
             save_now(window);
             update_title(window);
             break;
@@ -1985,9 +1986,12 @@ static void on_calendar_picked(guint32 date, gpointer data)
     if (store == NULL || note == NULL)
         return;
 
-    store_set_date(store, note, date);
+    if (!save_now(window) || !note->persisted || (date && !date_valid(date))) return;
+    guint32 previous = note->date;
+    note->date = date;
+    touch(window);
+    if (!save_now(window)) note->date = previous;
     update_date_tooltip(window);
-    save_now(window);
 }
 
 /* Apre il selettore della data. */
@@ -2041,6 +2045,7 @@ static void on_edit_title_activate(GtkMenuItem *item, gpointer data)
         if (finish > start)
             title = g_strndup(text + start, finish - start);
 
+        if (g_strcmp0(note->title, title)) note->text_dirty = TRUE;
         g_free(note->title);
         note->title = title;
         note->has_title = (title != NULL);
@@ -2761,6 +2766,12 @@ static void on_destroy(GtkWidget *widget, gpointer data)
     (void)data;
 
     remove_timeout(window);
+    const char *pending[] = { "initial-fit-id", "fit-check-id", "rollback-idle", "paste-check-id" };
+    for (guint i = 0; i < G_N_ELEMENTS(pending); ++i) {
+        guint id = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(window), pending[i]));
+        if (id) g_source_remove(id);
+        g_object_set_data(G_OBJECT(window), pending[i], NULL);
+    }
 
     if (!GPOINTER_TO_INT(g_object_get_data(G_OBJECT(window), "deleted"))) {
         if (delete_empty_note(window)) {
@@ -3050,6 +3061,7 @@ static gboolean promote_title(GtkWidget *window)
     gtk_text_buffer_delete(buffer, &start, &after_iter);
     gtk_text_buffer_end_user_action(buffer);
 
+    note->text_dirty = TRUE;
     g_free(note->title);
     note->title = title;
     note->has_title = TRUE;
@@ -3389,7 +3401,21 @@ static void set_accessible_name(GtkWidget *widget, const char *name)
         atk_object_set_name(accessible, name);
 }
 
-/* Salva quando la finestra perde il focus, come su Windows/macOS. */
+/* Keep GtkTextView's native drop position and internal moves. Negotiate
+   copy for external sources unless the user explicitly requested a move. */
+static gboolean on_text_drop(GtkWidget *view, GdkDragContext *context,
+                             gint x, gint y, guint time, gpointer data)
+{
+    GdkModifierType modifiers = 0;
+    (void)x; (void)y; (void)data;
+    gtk_get_current_event_state(&modifiers);
+    if (gtk_drag_get_source_widget(context) != view && !(modifiers & GDK_SHIFT_MASK) &&
+        (gdk_drag_context_get_actions(context) & GDK_ACTION_COPY))
+        gdk_drag_status(context, GDK_ACTION_COPY, time);
+    return FALSE;
+}
+
+/* Save when the note loses focus. */
 static gboolean on_focus_out(GtkWidget *widget, GdkEventFocus *event, gpointer data)
 {
     GtkWidget *window = widget;
@@ -3403,7 +3429,7 @@ static gboolean on_focus_out(GtkWidget *widget, GdkEventFocus *event, gpointer d
         GPOINTER_TO_INT(g_object_get_data(G_OBJECT(window), "destroyed")))
         return FALSE;
 
-    save_now(window);
+    if (GPOINTER_TO_INT(g_object_get_data(G_OBJECT(window), "dirty"))) save_now(window);
     return FALSE;
 }
 
@@ -3556,6 +3582,7 @@ GtkWidget *note_window_new(Store *store, Note *note)
     g_signal_connect(view, "button-press-event", G_CALLBACK(on_view_button_press), window);
     g_signal_connect(view, "button-press-event", G_CALLBACK(on_resize_press), window);
     g_signal_connect(view, "paste-clipboard", G_CALLBACK(on_paste_clipboard), window);
+    g_signal_connect(view, "drag-drop", G_CALLBACK(on_text_drop), window);
     g_signal_connect(view, "scroll-event", G_CALLBACK(on_view_scroll), window);
 
     load_note(window);
