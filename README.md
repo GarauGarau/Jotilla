@@ -8,9 +8,9 @@ Small, native notes with autosave, an archive and a calendar. Your notes stay in
 
 | System | Installer | Portable · no installation |
 |---|---|---|
-| Windows 10/11 · x64 | [Setup (.exe)](https://github.com/GarauGarau/Jotilla/releases/download/v1.11.0/Jotilla-Setup-x64.exe) | [Portable ZIP](https://github.com/GarauGarau/Jotilla/releases/download/v1.11.0/Jotilla-portable-x64.zip) |
-| macOS 13+ · Apple Silicon / Intel · preview | [Setup (.pkg)](https://github.com/GarauGarau/Jotilla/releases/download/v1.11.0/Jotilla-Setup-universal.pkg) | [Portable ZIP](https://github.com/GarauGarau/Jotilla/releases/download/v1.11.0/Jotilla-portable-universal.zip) |
-| Linux · Ubuntu 24.04 x86-64 · preview | [Setup (.deb)](https://github.com/GarauGarau/Jotilla/releases/download/v1.11.0/Jotilla-Setup-amd64.deb) | [Portable tar.gz](https://github.com/GarauGarau/Jotilla/releases/download/v1.11.0/Jotilla-portable-x86_64.tar.gz) |
+| Windows 10/11 · x64 | [Setup (.exe)](https://github.com/GarauGarau/Jotilla/releases/download/v1.11.1/Jotilla-Setup-x64.exe) | [Portable ZIP](https://github.com/GarauGarau/Jotilla/releases/download/v1.11.1/Jotilla-portable-x64.zip) |
+| macOS 13+ · Apple Silicon / Intel · preview | [Setup (.pkg)](https://github.com/GarauGarau/Jotilla/releases/download/v1.11.1/Jotilla-Setup-universal.pkg) | [Portable ZIP](https://github.com/GarauGarau/Jotilla/releases/download/v1.11.1/Jotilla-portable-universal.zip) |
+| Linux · Ubuntu 24.04 x86-64 · preview | [Setup (.deb)](https://github.com/GarauGarau/Jotilla/releases/download/v1.11.1/Jotilla-Setup-amd64.deb) | [Portable tar.gz](https://github.com/GarauGarau/Jotilla/releases/download/v1.11.1/Jotilla-portable-x86_64.tar.gz) |
 
 Run the installer or extract the portable edition and launch Jotilla. For the Mac portable app, select the included `Notes.jotillaarchive` folder when prompted.
 
@@ -20,8 +20,8 @@ Run the installer or extract the portable edition and launch Jotilla. For the Ma
 
 | Action | Windows and Linux | macOS |
 |---|---|---|
-| New note (global) | **Ctrl + Shift + F8** | **Ctrl + Option + Cmd + N** |
-| Search all notes (global) | **Ctrl + Shift + F9** | **Ctrl + Option + Cmd + F** |
+| New note (global) | **Ctrl + Shift + Space** | **Control + Shift + Space** |
+| Search all notes (global) | **Ctrl + Shift + Space, Space** | **Control + Shift + Space, Space** |
 | Open note explorer | **Ctrl + E** | **Cmd + E** |
 | Search notes and tags | **Ctrl + Shift + F** | **Cmd + F** |
 | Turn `#Title` into a title | **Shift + Enter** | **Shift + Enter** |
@@ -32,7 +32,7 @@ Run the installer or extract the portable edition and launch Jotilla. For the Ma
 | Resize note, or selected text | **Ctrl + + / −**, **Ctrl + wheel** or pinch | **Cmd + + / −**, **Cmd + wheel** or pinch |
 | Edit tags | **Ctrl + T** | **Cmd + T** |
 
-Type a query and press **Enter** to open the first result. On Windows and Linux X11, **Ctrl + Alt + Numpad Add** also creates a note. The regular plus key stays free for AltGr. On native Wayland, set desktop shortcuts for `jotilla --new` and `jotilla --search`. See the [Linux guide](https://github.com/GarauGarau/Jotilla/blob/linux/README-linux.md) for tray and window management support.
+Hold **Ctrl + Shift** and tap **Space** once to create a note or twice within 300 ms to search without creating a note. Type a query and press **Enter** to open the first result. On Windows and Linux X11, **Ctrl + Alt + Numpad Add** also creates a note. The regular plus key stays free for AltGr. On native Wayland, bind Ctrl + Shift + Space to `jotilla --shortcut` in desktop settings. See the [Linux guide](https://github.com/GarauGarau/Jotilla/blob/linux/README-linux.md) for tray and window management support.
 
 Drag the bar to move the note. Double-click its title to rename it. **− / □** folds or expands the note. **×** closes it and keeps it in the archive.
 

@@ -499,7 +499,7 @@ static void record_postits(void) {
     begin_recording(L"build\\notes-gif");
     set_background(L"build\\notes-gif-background.bmp");
     current_palette=0; next_color=0;
-    set_caption(L"Create a note: Ctrl + Shift + F8");
+    set_caption(L"Create a note: Ctrl + Shift + Space");
     note=create_live_note(230,200);
     set_caption(L"#Title + Shift + Enter");
     type_live(note,L"#Welcome to the machine");
