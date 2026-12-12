@@ -4,13 +4,14 @@ The public website for [Jotilla](https://github.com/GarauGarau/Jotilla), served 
 **https://garaugarau.github.io/Jotilla/** by GitHub Pages.
 
 This independent `gh-pages` branch contains only the website. Application code
-lives on [`windows`](https://github.com/GarauGarau/Jotilla/tree/windows) (default)
-and [`macos`](https://github.com/GarauGarau/Jotilla/tree/macos).
+lives on [`windows`](https://github.com/GarauGarau/Jotilla/tree/windows) (default),
+[`macos`](https://github.com/GarauGarau/Jotilla/tree/macos) and
+[`linux`](https://github.com/GarauGarau/Jotilla/tree/linux).
 
 ## Structure
 
 - `index.html`: introduction, platform choices, use cases, the name's three roots and artwork credits.
-- `windows.html`, `macos.html`: installer and portable downloads for each system.
+- `windows.html`, `macos.html` and `linux.html` offer installer and portable downloads.
 - `style.css`: shared responsive layout, system fonts and note-window styling.
 - `assets/`: local logo, optimized artwork, real app screenshots and MP4 demos.
 - `.nojekyll`: serve these files directly, without a Jekyll build.
@@ -38,8 +39,8 @@ to update the website. Do not merge it into the application branches.
 ## Updating downloads and media
 
 Update each platform's release version and its two asset links together in
-`windows.html` or `macos.html`. Links point to explicit release tags: GitHub's
-single `latest` release may not contain both sets of platform downloads.
+`windows.html`, `macos.html` and `linux.html`. Use explicit release tags so
+each link keeps working when a platform receives a separate update.
 Check each link against the published release assets before pushing.
 
 The screenshots and recordings originate from `docs/screenshots` on `windows`.
@@ -48,7 +49,7 @@ fast-start header for broad mobile playback support. Use a matching first-frame
 poster when replacing a recording. Conversion tools are not site dependencies.
 
 Before publishing changes, check narrow and wide layouts, keyboard navigation,
-the platform-to-edition flow, four release downloads, media playback and credits.
+the platform-to-edition flow, six release downloads, media playback and credits.
 All local URLs are relative so the site works under the `/Jotilla/` project path.
 
 See [artwork and media credits](CREDITS.md). Site code is [MIT-licensed](LICENSE).

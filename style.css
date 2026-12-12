@@ -48,12 +48,12 @@ h1 { font-size: clamp(30px, 4vw, 42px); line-height: 1.08; letter-spacing: -1.8p
 h2 { font-size: 20px; line-height: 1.4; letter-spacing: -.5px; }
 .section-number { font-size: 12px; font-weight: normal; color: var(--muted); margin-right: 8px; white-space: nowrap; }
 .section-heading p { margin-top: 7px; color: var(--muted); font-size: 13px; }
-.platforms { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 22px; }
-.platform-button { display: flex; align-items: center; gap: 18px; padding: 22px; border: 1px solid var(--ink); box-shadow: 3px 3px 0 var(--ink); background: #eeede2; color: var(--ink); text-decoration: none; }
+.platforms { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; }
+.platform-button { display: flex; align-items: center; gap: 14px; padding: 20px 16px; border: 1px solid var(--ink); box-shadow: 3px 3px 0 var(--ink); background: #eeede2; color: var(--ink); text-decoration: none; }
 .platform-button:hover { background: var(--yellow); }
 .platform-button:active { box-shadow: none; transform: translate(3px, 3px); }
 .os-icon { flex-shrink: 0; }
-.platform-button strong { display: block; font-size: 16px; line-height: 1.4; }
+.platform-button strong { display: block; font-size: 15px; line-height: 1.4; }
 .platform-button small { display: block; color: var(--muted); font-size: 10px; margin-top: 5px; }
 .platform-arrow { margin-left: auto; }
 .fine-print { margin-top: 17px; color: var(--muted); font-size: 11px; line-height: 1.7; }
@@ -95,7 +95,7 @@ details:target { outline: 1px dotted var(--muted); outline-offset: 5px; }
 .skip-link { position: absolute; top: -100px; left: 16px; z-index: 10; padding: 8px 12px; background: var(--yellow); border: 1px solid; }
 .skip-link:focus { top: 8px; }
 
-/* Both download pages share this layout; the four release links live only there. */
+/* All platform pages use the same installer and portable choices. */
 .download-site { max-width: 900px; }
 .download-page { padding: 32px; }
 .breadcrumb { font-size: 12px; margin-bottom: 24px; }
@@ -118,6 +118,11 @@ details:target { outline: 1px dotted var(--muted); outline-offset: 5px; }
 .download-page .download-help { margin-top: 22px; }
 .download-site .footer { border-top: 1px solid var(--line); }
 
+@media (min-width: 651px) and (max-width: 975px) {
+  .platforms { gap: 14px; }
+  .platforms .platform-button { flex-direction: column; align-items: flex-start; gap: 10px; padding: 16px; }
+  .platform-arrow { display: none; }
+}
 @media (max-width: 850px) {
   .site { margin: 16px; }
   .masthead { flex-wrap: wrap; padding: 18px 22px; gap: 10px; }
