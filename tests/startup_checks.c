@@ -176,6 +176,13 @@ int main(void) {
     fixture(L"portable.flag","");
     start(TRUE);
     require(note_windows(windows)==0,"automatic startup of an empty archive creates no blank note");
+    {
+        UINT key = (UINT)(VkKeyScanW(L'+') & 0xff);
+        require(RegisterHotKey(NULL,1,MOD_CONTROL|MOD_ALT,key) &&
+                RegisterHotKey(NULL,2,MOD_CONTROL|MOD_ALT|MOD_SHIFT,key),
+                "the release leaves AltGr and shifted AltGr on the plus key available for brackets");
+        UnregisterHotKey(NULL,1); UnregisterHotKey(NULL,2);
+    }
     second_launch(TRUE);
     require(note_windows(windows)==0,"duplicate automatic startup creates no note");
     second_launch(FALSE);
@@ -208,6 +215,10 @@ int main(void) {
     SendMessageW(control,WM_APP+1,1,WM_LBUTTONUP);
     SendMessageW(control,WM_TIMER,2,0);
     require(note_windows(windows)==1,"tray reopens last archived note in the running release");
+    SendMessageW(windows[0],WM_CLOSE,0,0);
+    stop(); start(FALSE);
+    require(note_windows(windows)==1 && SendDlgItemMessageW(windows[0],10,WM_GETTEXT,CAP,(LPARAM)value) &&
+            !wcscmp(value,L"Restored after startup"),"manual relaunch recalls saved content instead of creating an empty note");
     stop();
     scrolling_restart_checks();
     path(pattern,L"notes\\*");

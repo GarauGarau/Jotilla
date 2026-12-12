@@ -7,6 +7,7 @@
 #include <shellapi.h>
 #include <shlobj.h>
 #include <richedit.h>
+#include <richole.h>
 #include <commdlg.h>
 #include <commctrl.h>
 #include <tom.h>
@@ -21,6 +22,7 @@
 #include "colors.h"
 #include "tags.h"
 #include "location.h"
+#include "metadata.h"
 #include "palette_picker.h"
 #include "calendar.h"
 
@@ -34,6 +36,8 @@
 #define NEW_NOTE_MESSAGE (WM_APP + 2)
 #define NOTE_DATE_MESSAGE (WM_APP + 3)
 #define EXIT_COMMAND 1
+enum { HOTKEY_NEW = 1, HOTKEY_NUMPAD, HOTKEY_SEARCH };
+#define HOTKEY_MODS (MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT)
 #define NOTE_WIDTH 300
 #define NOTE_HEIGHT 240
 #define MIN_WIDTH 160
@@ -51,6 +55,11 @@
 #define CMD_PALETTE 400
 
 typedef struct Note Note;
+typedef struct {
+    IRichEditOleCallbackVtbl *lpVtbl;
+    Note *note;
+    BOOL internal_drag;
+} NoteOleCallback;
 enum {
     LAYOUT_X, LAYOUT_Y, LAYOUT_COLOR, LAYOUT_TITLE, LAYOUT_COLLAPSED, LAYOUT_OPEN,
     LAYOUT_PALETTE, LAYOUT_SIZE, LAYOUT_OPACITY, LAYOUT_WIDTH, LAYOUT_HEIGHT, LAYOUT_CUSTOM_INK, LAYOUT_SCROLL, LAYOUT_COUNT
@@ -63,6 +72,7 @@ struct Note {
     HWND window, edit;
     WNDPROC edit_proc;
     ITextDocument *document;
+    NoteOleCallback ole_callback;
     HBRUSH brush;
     HFONT font;
     HPEN pen;
@@ -82,6 +92,70 @@ struct Note {
     BOOL custom_ink;
     BOOL collapsed, ready, tags_dirty, save_failed, validating, layout_saved, persisted, tracking;
     BOOL edit_overflow, scrolling;
+};
+
+static HRESULT WINAPI ole_query_interface(IRichEditOleCallback *callback, REFIID iid, void **object) {
+    if (!object) return E_POINTER;
+    *object = NULL;
+    if (IsEqualIID(iid, &IID_IUnknown) || IsEqualIID(iid, &IID_IRichEditOleCallback)) {
+        *object = callback;
+        return S_OK;
+    }
+    return E_NOINTERFACE;
+}
+static ULONG WINAPI ole_add_ref(IRichEditOleCallback *callback) { (void)callback; return 1; }
+static ULONG WINAPI ole_release(IRichEditOleCallback *callback) { (void)callback; return 1; }
+static HRESULT WINAPI ole_new_storage(IRichEditOleCallback *callback, IStorage **storage) {
+    (void)callback; (void)storage; return E_NOTIMPL;
+}
+static HRESULT WINAPI ole_in_place_context(IRichEditOleCallback *callback, IOleInPlaceFrame **frame,
+                                           IOleInPlaceUIWindow **document, LPOLEINPLACEFRAMEINFO info) {
+    (void)callback; (void)frame; (void)document; (void)info; return E_NOTIMPL;
+}
+static HRESULT WINAPI ole_show_container(IRichEditOleCallback *callback, BOOL show) {
+    (void)callback; (void)show; return E_NOTIMPL;
+}
+static HRESULT WINAPI ole_insert_object(IRichEditOleCallback *callback, CLSID *clsid, IStorage *storage, LONG cp) {
+    (void)callback; (void)clsid; (void)storage; (void)cp; return E_NOTIMPL;
+}
+static HRESULT WINAPI ole_delete_object(IRichEditOleCallback *callback, IOleObject *object) {
+    (void)callback; (void)object; return E_NOTIMPL;
+}
+static HRESULT WINAPI ole_accept_data(IRichEditOleCallback *callback, IDataObject *data, CLIPFORMAT *format,
+                                      DWORD operation, BOOL really, HGLOBAL metafile) {
+    (void)callback; (void)data; (void)format; (void)operation; (void)really; (void)metafile; return E_NOTIMPL;
+}
+static HRESULT WINAPI ole_context_help(IRichEditOleCallback *callback, BOOL enter) {
+    (void)callback; (void)enter; return E_NOTIMPL;
+}
+static HRESULT WINAPI ole_clipboard_data(IRichEditOleCallback *callback, CHARRANGE *range,
+                                         DWORD operation, IDataObject **data) {
+    (void)callback; (void)range; (void)operation; (void)data; return E_NOTIMPL;
+}
+static HRESULT WINAPI ole_drag_drop_effect(IRichEditOleCallback *callback, BOOL drag, DWORD keys, DWORD *effect) {
+    NoteOleCallback *ole = (NoteOleCallback *)callback;
+    if (drag) {
+        ole->internal_drag = GetFocus() == ole->note->edit;
+        return E_NOTIMPL;
+    }
+    /* External text defaults to copy; explicit move modifiers and native
+       movement inside the same editor retain Rich Edit's original behavior. */
+    if (!ole->internal_drag && !(keys & (MK_ALT | MK_SHIFT)) && (*effect & DROPEFFECT_COPY)) {
+        *effect = DROPEFFECT_COPY;
+        ole->internal_drag = FALSE;
+        return S_OK;
+    }
+    ole->internal_drag = FALSE;
+    return E_NOTIMPL;
+}
+static HRESULT WINAPI ole_context_menu(IRichEditOleCallback *callback, WORD selection, IOleObject *object,
+                                       CHARRANGE *range, HMENU *menu) {
+    (void)callback; (void)selection; (void)object; (void)range; (void)menu; return E_NOTIMPL;
+}
+static IRichEditOleCallbackVtbl ole_callback_vtable = {
+    ole_query_interface, ole_add_ref, ole_release, ole_new_storage, ole_in_place_context,
+    ole_show_container, ole_insert_object, ole_delete_object, ole_accept_data, ole_context_help,
+    ole_clipboard_data, ole_drag_drop_effect, ole_context_menu
 };
 static const SIZE NOTE_SIZES[] = {{240,180}, {NOTE_WIDTH,NOTE_HEIGHT}, {420,340}, {540,440}, {300,300}};
 static const wchar_t *SIZE_NAMES[] = {L"Small", L"Medium", L"Large", L"Extra large", L"Square"};
@@ -367,7 +441,8 @@ static BOOL note_has_content(const Note *note) {
 
 static BOOL save_note(Note *note) {
     BOOL previous_failure = note->save_failed;
-    BOOL changed = (note->dirty & DIRTY_TEXT) || note->tags_dirty || previous_failure ||
+    BOOL text_changed = (note->dirty & DIRTY_TEXT) != 0;
+    BOOL changed = text_changed || note->tags_dirty || previous_failure ||
         (note->layout_saved && (note->saved_layout[LAYOUT_PALETTE] != note->palette ||
                                note->saved_layout[LAYOUT_COLOR] != note->color));
     BOOL tags_changed = note->tags_dirty || !note->persisted || previous_failure;
@@ -381,12 +456,16 @@ static BOOL save_note(Note *note) {
         }
     } else {
         ok = save_text(note);
+        text_changed = ok && text_changed;
         if (ok) ok = save_layout(note, TRUE);
         if (ok && note->tags_dirty) {
             ok = tags_write(state_path, note->id, note->tags);
             if (ok) note->tags_dirty = FALSE;
         }
-        if (ok && changed) archive_changed(note->id, TRUE, tags_changed);
+        /* TXT may commit even if the metadata write needs a retry. */
+        if ((ok && changed) || text_changed)
+            archive_changed(note->id, TRUE, (tags_changed ? ARCHIVE_TAGS_CHANGED : 0) |
+                          (text_changed ? ARCHIVE_TEXT_CHANGED : 0));
     }
     note->save_failed = !ok;
     if (ok) KillTimer(note->window, SAVE_TIMER);
@@ -1038,7 +1117,7 @@ static LRESULT CALLBACK edit_proc(HWND window, UINT message, WPARAM wparam, LPAR
         }
         if (wparam == 'A') { SendMessageW(window, EM_SETSEL, 0, -1); return 0; }
     }
-    if (message == WM_CHAR && GetKeyState(VK_CONTROL) < 0 &&
+    if (message == WM_CHAR && GetKeyState(VK_CONTROL) < 0 && GetKeyState(VK_MENU) >= 0 &&
         (wparam == 2 || wparam == 5 || wparam == 9 || wparam == 20 || wparam == 21 || wparam == 25 || wparam == 26 ||
          wparam == L'+' || wparam == L'-' || wparam == L'=' || wparam == 31 || wparam == 29 ||
          (wparam == 6 && GetKeyState(VK_SHIFT) < 0) ||
@@ -1525,7 +1604,7 @@ static LRESULT CALLBACK note_proc(HWND window, UINT message, WPARAM wparam, LPAR
         if (wparam == 'T' && GetKeyState(VK_CONTROL) < 0 && GetKeyState(VK_MENU) >= 0) {
             note_command(note, CMD_TAGS); return 0;
         }
-        if (wparam == 'F' && GetKeyState(VK_CONTROL) < 0 && GetKeyState(VK_SHIFT) < 0) {
+        if (wparam == 'F' && GetKeyState(VK_CONTROL) < 0 && GetKeyState(VK_MENU) >= 0 && GetKeyState(VK_SHIFT) < 0) {
             browse_notes(); archive_search(); return 0;
         }
         break;
@@ -1550,10 +1629,13 @@ static LRESULT CALLBACK note_proc(HWND window, UINT message, WPARAM wparam, LPAR
             editor->lpVtbl->Release(editor);
             if (!note->document) return -1;
         }
+        note->ole_callback.lpVtbl = &ole_callback_vtable;
+        note->ole_callback.note = note;
+        SendMessageW(note->edit, EM_SETOLECALLBACK, 0, (LPARAM)&note->ole_callback);
         note->edit_proc = (WNDPROC)SetWindowLongPtrW(note->edit, GWLP_WNDPROC, (LONG_PTR)edit_proc);
         SendMessageW(note->edit, EM_SETLIMITTEXT, TEXT_LIMIT, 0);
         SendMessageW(note->edit, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(0, 0));
-        SendMessageW(note->edit, EM_SETEVENTMASK, 0, ENM_CHANGE | ENM_REQUESTRESIZE | ENM_SELCHANGE);
+        SendMessageW(note->edit, EM_SETEVENTMASK, 0, ENM_CHANGE | ENM_REQUESTRESIZE | ENM_SELCHANGE | ENM_DRAGDROPDONE);
         SendMessageW(note->edit, EM_SETUNDOLIMIT, 100, 0);
         note->date_tip = CreateWindowExW(WS_EX_TOPMOST,TOOLTIPS_CLASSW,NULL,WS_POPUP|TTS_ALWAYSTIP,
             0,0,0,0,window,NULL,instance,NULL);
@@ -1656,7 +1738,9 @@ static LRESULT CALLBACK note_proc(HWND window, UINT message, WPARAM wparam, LPAR
             ((NMTTDISPINFOW *)lparam)->lpszText=note->date_label; return 0;
         }
         if (((NMHDR *)lparam)->hwndFrom == note->edit) {
-            if (((NMHDR *)lparam)->code == EN_REQUESTRESIZE) {
+            if (((NMHDR *)lparam)->code == EN_DRAGDROPDONE) {
+                note->ole_callback.internal_drag = FALSE;
+            } else if (((NMHDR *)lparam)->code == EN_REQUESTRESIZE) {
                 const RECT *rect = &((REQRESIZE *)lparam)->rc;
                 note->text_extent.cx = rect->right - rect->left;
                 note->text_extent.cy = rect->bottom - rect->top;
@@ -1886,7 +1970,7 @@ static Note *new_note_at(const POINT *origin) {
 
 static Note *new_note(void) { return new_note_at(NULL); }
 
-static BOOL restore_notes(void) {
+static BOOL restore_notes(BOOL *has_saved_notes) {
     WIN32_FIND_DATAW found;
     HANDLE search;
     wchar_t pattern[PATH_CAP];
@@ -1898,8 +1982,9 @@ static BOOL restore_notes(void) {
     do {
         wchar_t id[80];
         size_t length = wcslen(found.cFileName);
-        if (wcsncmp(found.cFileName, L"note-", 5) && wcsncmp(found.cFileName, L"nota-", 5)) continue;
-        if ((found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || length < 5 || length - 4 >= 80) continue;
+        if ((found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || length < 5 ||
+            !metadata_note_id(found.cFileName, length-4)) continue;
+        if (has_saved_notes && (found.nFileSizeHigh || found.nFileSizeLow)) *has_saved_notes = TRUE;
         wcsncpy_s(id, 80, found.cFileName, length - 4);
         if (setting(id, L"open", TRUE) && !open_note(id, 0, TRUE)) ok = FALSE;
     } while (FindNextFileW(search, &found));
@@ -1915,7 +2000,7 @@ static void tray(BOOL add) {
     data.cbSize = sizeof(data); data.hWnd = controller; data.uID = 1;
     data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     data.uCallbackMessage = TRAY_MESSAGE; data.hIcon = app_icon ? app_icon : LoadIconW(NULL, IDI_APPLICATION);
-    wcscpy_s(data.szTip, 128, L"Jotilla - last note; double-click for explorer; Ctrl+Alt++ for new note");
+    wcscpy_s(data.szTip, 128, L"Jotilla - last note; double-click for explorer\nCtrl+Shift+F8 New note  |  Ctrl+Shift+F9 Search");
     Shell_NotifyIconW(add ? NIM_ADD : NIM_DELETE, &data);
 }
 
@@ -2035,7 +2120,7 @@ static void recall_note(void) {
 static void load_preferences(void) {
     GetPrivateProfileStringW(L"app", L"last_note", L"", last_note, 80, state_path);
     /* Never let an externally edited ID escape the selected archive. */
-    if ((wcsncmp(last_note, L"note-", 5) && wcsncmp(last_note, L"nota-", 5)) ||
+    if (!metadata_note_id(last_note, wcslen(last_note)) ||
         wcsspn(last_note, L"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_") != wcslen(last_note))
         last_note[0] = 0;
     wcscpy_s(saved_last_note, 80, last_note);
@@ -2064,7 +2149,7 @@ static BOOL switch_archive(const wchar_t *target, BOOL move, BOOL *copies_left) 
     wcscpy_s(directory, PATH_CAP, selected);
     swprintf_s(state_path, PATH_CAP, L"%s\\notes.ini", directory);
     load_preferences();
-    if (!restore_notes()) report_error(controller, L"Some notes could not be opened. Their original files are still in the selected archive.");
+    if (!restore_notes(NULL)) report_error(controller, L"Some notes could not be opened. Their original files are still in the selected archive.");
     return TRUE;
 }
 
@@ -2117,6 +2202,11 @@ static LRESULT CALLBACK controller_proc(HWND window, UINT message, WPARAM wparam
     switch (message) {
     case WM_HOTKEY: {
         POINT point;
+        if (wparam == HOTKEY_SEARCH) {
+            if (browse_notes()) archive_search();
+            return 0;
+        }
+        if (wparam != HOTKEY_NEW && wparam != HOTKEY_NUMPAD) return 0;
         if (!GetCursorPos(&point) || !new_note_at(&point))
             report_error(NULL, L"A new note could not be created at the pointer. Check the notes folder.");
         return 0;
@@ -2151,12 +2241,14 @@ static LRESULT CALLBACK controller_proc(HWND window, UINT message, WPARAM wparam
             if (!menu) return 0;
             GetCursorPos(&point);
             AppendMenuW(menu, MF_STRING, CMD_BROWSE, L"Browse notes");
-            AppendMenuW(menu, MF_STRING, NEW_NOTE_MESSAGE, L"New note");
+            AppendMenuW(menu, MF_STRING, NEW_NOTE_MESSAGE, L"New note\tCtrl+Shift+F8");
+            AppendMenuW(menu, MF_STRING, HOTKEY_SEARCH, L"Search notes\tCtrl+Shift+F9");
             AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
             AppendMenuW(menu, MF_STRING, EXIT_COMMAND, L"Exit");
             SetForegroundWindow(window);
             command = (UINT)TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, point.x, point.y, 0, window, NULL);
             if (command == CMD_BROWSE) browse_notes();
+            else if (command == HOTKEY_SEARCH) { if (browse_notes()) archive_search(); }
             else if (command == NEW_NOTE_MESSAGE) PostMessageW(window, NEW_NOTE_MESSAGE, 0, 0);
             else if (command == EXIT_COMMAND) PostMessageW(window, WM_CLOSE, 0, 0);
             PostMessageW(window, WM_NULL, 0, 0);
@@ -2186,7 +2278,9 @@ static LRESULT CALLBACK controller_proc(HWND window, UINT message, WPARAM wparam
         KillTimer(window, TRAY_CLICK_TIMER);
         tray_click = TRAY_IDLE;
         tray(FALSE);
-        UnregisterHotKey(window, 1); UnregisterHotKey(window, 2); UnregisterHotKey(window, 3);
+        UnregisterHotKey(window, HOTKEY_NEW);
+        UnregisterHotKey(window, HOTKEY_NUMPAD);
+        UnregisterHotKey(window, HOTKEY_SEARCH);
         PostQuitMessage(0);
         return 0;
     }
@@ -2211,9 +2305,8 @@ int WINAPI wWinMain(_In_ HINSTANCE app, _In_opt_ HINSTANCE previous, _In_ PWSTR 
     DWORD length;
     MSG message;
     int result;
-    BOOL hotkey, startup = !_wcsicmp(command, L"--startup");
-    SHORT plus;
-    UINT key, modifiers;
+    BOOL startup = !_wcsicmp(command, L"--startup");
+    BOOL create_key, search_key, has_saved_notes = FALSE;
     (void)previous; (void)show;
     instance = app;
     /* Share the established lock so an older release cannot edit concurrently. */
@@ -2253,23 +2346,25 @@ int WINAPI wWinMain(_In_ HINSTANCE app, _In_opt_ HINSTANCE previous, _In_ PWSTR 
     controller = CreateWindowExW(WS_EX_TOOLWINDOW, APP_CLASS, L"Jotilla", WS_OVERLAPPED,
                                  0, 0, 0, 0, NULL, NULL, instance, NULL);
     if (!controller) { CloseHandle(mutex); return 1; }
-    plus = VkKeyScanW(L'+');
-    key = plus == -1 ? VK_OEM_PLUS : (UINT)(plus & 0xff);
-    modifiers = MOD_CONTROL | MOD_ALT | MOD_NOREPEAT;
-    hotkey = RegisterHotKey(controller, 1, modifiers, key);
-    if (RegisterHotKey(controller, 2, modifiers, VK_ADD)) hotkey = TRUE;
-    if (RegisterHotKey(controller, 3, modifiers | MOD_SHIFT, key)) hotkey = TRUE;
-    if (!hotkey) {
-        report_error(NULL, L"Ctrl+Alt++ is already in use by another application.");
-        DestroyWindow(controller); CloseHandle(mutex); return 1;
-    }
+    /* Ctrl+Alt on a printable key also grabs AltGr (e.g. ] and } in Italian).
+       Keep the dedicated keypad key, which has no layout-dependent text. */
+    create_key = RegisterHotKey(controller, HOTKEY_NEW, HOTKEY_MODS, VK_F8);
+    search_key = RegisterHotKey(controller, HOTKEY_SEARCH, HOTKEY_MODS, VK_F9);
+    RegisterHotKey(controller, HOTKEY_NUMPAD, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_ADD);
+    if (!startup && (!create_key || !search_key))
+        report_error(NULL, !create_key && !search_key ? L"Ctrl+Shift+F8 and Ctrl+Shift+F9 are unavailable. Use the tray menu." :
+            !create_key ? L"Ctrl+Shift+F8 is unavailable. Use New note in the tray menu." :
+                          L"Ctrl+Shift+F9 is unavailable. Use Search notes in the tray menu.");
     taskbar_created = RegisterWindowMessageW(L"TaskbarCreated");
     tray(TRUE);
     startup_restore = startup;
-    if (!restore_notes())
+    if (!restore_notes(&has_saved_notes))
         report_error(NULL, L"Some notes could not be opened. Their original TXT files are still in the archive.");
     startup_restore = FALSE;
-    if (!startup && !notes && !new_note()) report_error(NULL, L"The first note could not be created.");
+    if (!startup && !notes) {
+        if (has_saved_notes) recall_note();
+        else if (!new_note()) report_error(NULL, L"The first note could not be created.");
+    }
     while ((result = GetMessageW(&message, NULL, 0, 0)) > 0) {
         TranslateMessage(&message); DispatchMessageW(&message);
     }

@@ -7,6 +7,24 @@
 #include <wctype.h>
 #include "metadata.h"
 
+BOOL metadata_note_id(const wchar_t *id, size_t length) {
+    size_t i;
+    if (length <= 5 || length >= 80) return FALSE;
+    if (!_wcsnicmp(id,L"note-",5) || !_wcsnicmp(id,L"nota-",5)) {
+        for (i=5; i<length; ++i)
+            if (id[i] < L' ' || wcschr(L"\\/:[]",id[i])) return FALSE;
+        return TRUE;
+    }
+    /* Earlier Mac archives use bare UUIDs. */
+    if (length != 36) return FALSE;
+    for (i=0; i<36; ++i) {
+        if (i==8 || i==13 || i==18 || i==23) {
+            if (id[i]!=L'-') return FALSE;
+        } else if (!iswxdigit(id[i])) return FALSE;
+    }
+    return TRUE;
+}
+
 BOOL metadata_next(MetadataCursor *cursor, wchar_t **key, wchar_t **value) {
     while (cursor->next && *cursor->next) {
         wchar_t *line = cursor->next, *end = line + wcscspn(line, L"\r\n"), *equal;

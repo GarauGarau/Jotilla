@@ -8,9 +8,9 @@ Copy-Item -LiteralPath (Join-Path $root 'LICENSE') -Destination $stage
 $readme = @'
 Jotilla - Sticky notes, on silicon
 
-Run Jotilla.exe. Ctrl+Alt++ creates a note exactly at the mouse pointer.
+Run Jotilla.exe. Ctrl+Shift+F8 creates a note at the pointer. Ctrl+Shift+F9 searches all notes.
 Single-click the tray icon to recall the last used note; double-click to browse notes.
-Use Ctrl+Alt++ or right-click the tray and choose New note to create a note.
+Ctrl+Alt+Numpad Add also works. Right-click the tray for New note and Search notes.
 Tray creation keeps the usual staggered position.
 Open notes return to their saved positions, sizes and folded state after restart.
 Closed notes remain archived. Unplugged monitors cannot strand a note's title bar.
@@ -38,6 +38,7 @@ Existing notes retain their own setting. The default is stored in the current ar
 The same menu turns scrolling off; enlarge or shorten overflowing notes first.
 The calendar icon assigns one day to a note; click it again to change or remove the day.
 The square button beside Archive opens the calendar. Click a circled day to open its notes.
+Assigned shows chosen dates. Edited shows the last day each note's text or title was saved.
 Type a year directly in either calendar. Arrow/Page/Home/End keys navigate day lists; Enter opens and Esc returns.
 
 Notes initially save in the notes folder beside the EXE.

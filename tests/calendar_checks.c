@@ -59,6 +59,31 @@ static void calendar_checks(void) {
     require(!GetDlgItem(browser,11),"ordinary note browsing creates no calendar windows");
     SendMessageW(browser,WM_COMMAND,10,0); calendar=GetDlgItem(browser,11);
     require(IsWindowVisible(calendar) && !IsWindowVisible(GetDlgItem(browser,2)),"calendar replaces the note browser in the same window");
+    {
+        SYSTEMTIME past={2004,2,0,29,12};
+        FILETIME stamp;
+        HANDLE file=CreateFileW(first->path,FILE_WRITE_ATTRIBUTES,0,NULL,OPEN_EXISTING,0,NULL);
+        require(file!=INVALID_HANDLE_VALUE && SystemTimeToFileTime(&past,&stamp) &&
+            SetFileTime(file,NULL,NULL,&stamp) && CloseHandle(file),"prepare an old TXT edit");
+        SendMessageW(browser,WM_KEYDOWN,VK_F5,0);
+        SendMessageW(browser,WM_COMMAND,8,0);
+        calendar_set_year(calendar,2004);
+        SendMessageW(first->window,WM_CLOSE,0,0);
+        click_calendar_day(calendar,20040229);
+        first=find_note(first_id);
+        require(first && first->calendar_date==20280229,"Edited opens an older note independently of its assigned day");
+        replace_text(first,L"Calendar first body updated"); require(save_note(first),"commit new text");
+        SendMessageW(first->window,WM_CLOSE,0,0);
+        click_calendar_day(calendar,20040229);
+        require(!find_note(first_id),"editing removes the previous day without a reload");
+        calendar_set_year(calendar,(int)(calendar_today()/10000));
+        SetWindowTextW(GetDlgItem(browser,3),L"Calendar first"); pump(350);
+        click_calendar_day(calendar,calendar_today());
+        first=find_note(first_id);
+        require(first && first->calendar_date==20280229,"search and the new edit day preserve the assigned day");
+        SetWindowTextW(GetDlgItem(browser,3),L""); pump(200);
+        SendMessageW(browser,WM_COMMAND,7,0);
+    }
     require(!GetDlgItem(calendar,1) && !GetDlgItem(calendar,4) && !GetDlgItem(calendar,5),"annual view has no year step buttons");
     SetWindowTextW(GetDlgItem(calendar,3),L"2048"); SendMessageW(GetDlgItem(calendar,3),WM_KEYDOWN,VK_RETURN,0);
     require(calendar_year(calendar)==2048,"annual year entry reaches distant future dates");
@@ -174,6 +199,23 @@ static void shortcut_checks(void) {
     shortcut(note,'E',FALSE); paragraph.cbSize=sizeof(paragraph);
     SendMessageW(note->edit,EM_GETPARAFORMAT,0,(LPARAM)&paragraph);
     require(paragraph.wAlignment==PFA_LEFT && thread_window(L"Jotilla.Archive",NULL),"Ctrl+E opens the explorer without centering paragraphs");
+    {
+        HWND browser=thread_window(L"Jotilla.Archive",NULL);
+        int count=note_count();
+        SendMessageW(browser,WM_COMMAND,10,0);
+        SendMessageW(controller,WM_HOTKEY,HOTKEY_SEARCH,0);
+        require(GetFocus()==GetDlgItem(browser,3) && IsWindowVisible(GetDlgItem(browser,2)) && note_count()==count,
+                "global search leaves the calendar and focuses the explorer without creating a note");
+        SetDlgItemTextW(browser,3,L"Alpha beta");
+        SendDlgItemMessageW(browser,3,WM_KEYDOWN,VK_RETURN,0);
+        SetDlgItemTextW(browser,3,L"no-such-result-1110");
+        pump(250);
+        require(GetFocus()==GetDlgItem(browser,3),"replacing a pending search cancels its open command");
+        SetDlgItemTextW(browser,3,L"Alpha beta");
+        SendDlgItemMessageW(browser,3,WM_KEYDOWN,VK_RETURN,0);
+        for (int i=0; i<100 && GetFocus()!=note->edit; ++i) pump(20);
+        require(GetFocus()==note->edit && note_count()==count,"Return before debounce opens only the current match");
+    }
     archive_close(); require(delete_archived_note(note->id),"remove shortcut fixture");
     puts("PASS: Ctrl+E, Ctrl+Z/Y and keyboard note/selection sizing with no duplicate input.");
 }

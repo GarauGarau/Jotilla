@@ -29,6 +29,10 @@ int wmain(void) {
     INITCOMMONCONTROLSEX controls={sizeof(controls),ICC_STANDARD_CLASSES};
     int i;
     InitCommonControlsEx(&controls);
+    require(metadata_note_id(L"1882308e-3710-4974-9324-dfb21b8d84bf.txt",36) &&
+            !metadata_note_id(L"1882308e-3710-4974-9324-dfb21b8d84bg",36) &&
+            !metadata_note_id(L"ordinary",8) && !metadata_note_id(L"note-../data",12),
+            "recognize legacy Mac identities without treating unrelated paths as notes");
     archive_window=CreateWindowExW(0,L"STATIC",L"",0,0,0,0,0,HWND_MESSAGE,NULL,GetModuleHandleW(NULL),NULL);
     require(archive_window!=NULL,"create isolated archive owner");
     archive.window=archive_window; SetWindowLongPtrW(archive_window,GWLP_USERDATA,(LONG_PTR)&archive);

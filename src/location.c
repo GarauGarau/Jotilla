@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <wchar.h>
 #include "location.h"
+#include "metadata.h"
 
 typedef struct TransferFile {
     wchar_t name[96];
@@ -106,7 +107,7 @@ static BOOL managed_file(const wchar_t *name) {
     const wchar_t *extension;
     size_t length = wcslen(name);
     if (!_wcsicmp(name, L"notes.ini")) return TRUE;
-    if (length < 9 || length >= 84 || (_wcsnicmp(name, L"note-", 5) && _wcsnicmp(name, L"nota-", 5))) return FALSE;
+    if (length < 9 || !metadata_note_id(name, length-4)) return FALSE;
     extension = wcsrchr(name, L'.');
     return extension && (!_wcsicmp(extension, L".txt") || !_wcsicmp(extension, L".rtf"));
 }

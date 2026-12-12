@@ -1945,10 +1945,9 @@ int main(int argc, char **argv) {
     tray_checks();
     first = new_note();
     require(first != NULL, "create first note");
-    require(RegisterHotKey(controller, 1, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,
-                           (UINT)(VkKeyScanW(L'+') & 0xff)) ||
+    require(RegisterHotKey(controller, HOTKEY_NEW, HOTKEY_MODS, VK_F8) ||
             (GetLastError() == ERROR_HOTKEY_ALREADY_REGISTERED &&
-             RegisterHotKey(controller, 1, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_F24)),
+             RegisterHotKey(controller, HOTKEY_NEW, HOTKEY_MODS, VK_F24)),
             "register creation hotkey without interrupting a running app");
     SendMessageW(controller, WM_HOTKEY, 1, 0);
     second = notes;
@@ -2020,7 +2019,7 @@ int main(int argc, char **argv) {
 
     require(save_all(), "save before application exit");
     while (notes) destroy_note(notes);
-    require(restore_notes(), "restore notes after restart");
+    require(restore_notes(NULL), "restore notes after restart");
     first = notes;
     require(note_count() == 1 && !wcscmp(first->id, id), "restart restores only notes left open");
     GetWindowTextW(first->edit, text, 256);

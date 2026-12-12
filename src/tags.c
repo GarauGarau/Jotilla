@@ -141,8 +141,7 @@ BOOL tags_store_load(const wchar_t *directory, const wchar_t *settings, TagStore
     cursor.next = text;
     while (metadata_next(&cursor,&key,&value)) {
         const wchar_t *id = cursor.section;
-        if (id && !_wcsicmp(key,L"tags") && wcslen(id)<80 &&
-            (!wcsncmp(id,L"note-",5) || !wcsncmp(id,L"nota-",5))) {
+        if (id && !_wcsicmp(key,L"tags") && metadata_note_id(id,wcslen(id))) {
             wchar_t normal[TAGS_CAP], path[1024];
             WIN32_FILE_ATTRIBUTE_DATA attributes;
             if (!tags_normalize(value, normal)) { ok = FALSE; break; }

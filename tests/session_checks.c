@@ -6,7 +6,7 @@ static BOOL CALLBACK cursor_monitor_checks(HMONITOR display, HDC dc, LPRECT boun
     (void)dc; (void)bounds;
     require(GetMonitorInfoW(display,&monitor),"read monitor work area");
     ++*(int *)data;
-    for (key=1;key<=3;++key) {
+    for (key=HOTKEY_NEW;key<=HOTKEY_NUMPAD;++key) {
         Note *previous=notes;
         test_cursor.x=monitor.rcWork.left+40+key*10;
         test_cursor.y=monitor.rcWork.top+50+key*10;
@@ -80,7 +80,7 @@ static void session_checks(void) {
     require(metadata_writes==writes,"multiple top-level shutdown callbacks do not repeat metadata writes or flushes");
     while (notes) destroy_note(notes);
     startup_restore=TRUE;
-    require(restore_notes(),"restore the saved session");
+    require(restore_notes(NULL),"restore the saved session");
     startup_restore=FALSE;
     first=find_note(first_id); second=find_note(second_id);
     require(first && second && !find_note(closed_id) && note_count()==2,"restart restores only the two open notes");

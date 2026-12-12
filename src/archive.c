@@ -47,7 +47,8 @@ typedef struct ArchiveEntry {
     wchar_t id[80];
     wchar_t *preview, *tags, *excerpt;
     int highlight, highlight_length;
-    unsigned date, scheduled;
+    unsigned date, scheduled, edited;
+    FILETIME written;
     UINT state;
     COLORREF paper, ink, bar_ink;
     BOOL loaded, titled;
@@ -70,12 +71,15 @@ typedef struct Archive {
     wchar_t tag_filter[TAG_NAME_CAP];
     int *day_entries, day_capacity, day_offsets[367];
     POINT note_scroll;
-    BOOL calendar_view, calendar_dirty;
+    BOOL calendar_view, calendar_dirty, show_edits;
     BOOL rebuilding, refresh_pending, searching, tags_view, tags_dirty, tags_pending;
+    BOOL waiting_for_input;
+    UINT pending_key;
 } Archive;
 
 static HWND archive_window;
 static void schedule_search(Archive *archive);
+static void start_search(Archive *archive);
 static BOOL refresh_archive(Archive *archive, BOOL reload);
 static void open_archive_item(Archive *archive, int index);
 static BOOL refresh_tags(Archive *archive);
@@ -130,9 +134,11 @@ static int compare_entries(const void *left, const void *right) {
 
 static unsigned date_from_id(const wchar_t *id) {
     unsigned year, month, day;
-    return swscanf_s(id + 5, L"%4u-%2u-%2u", &year, &month, &day) == 3 &&
-        year >= 1601 && year <= 9999 && month >= 1 && month <= 12 && day >= 1 && day <= 31 ?
-        year * 10000 + month * 100 + day : 0;
+    unsigned date;
+    if (swscanf_s(id + 5, L"%4u-%2u-%2u", &year, &month, &day) != 3 ||
+        year > DATE_MAX_YEAR || month > 12 || day > 31) return 0;
+    date = year * 10000 + month * 100 + day;
+    return date_valid(date) ? date : 0;
 }
 
 static ArchiveEntry *find_entry(Archive *archive, const wchar_t *id) {
@@ -156,8 +162,8 @@ static BOOL calendar_load(Archive *archive) {
     for (i=0;i<archive->count;++i) archive->entries[i].scheduled=0;
     cursor.next=text;
     while (metadata_next(&cursor,&key,&value)) {
-        if (cursor.section && !_wcsicmp(key,L"calendar_date") && wcslen(cursor.section)<80 &&
-            (!wcsncmp(cursor.section,L"note-",5) || !wcsncmp(cursor.section,L"nota-",5))) {
+        if (cursor.section && !_wcsicmp(key,L"calendar_date") &&
+            metadata_note_id(cursor.section,wcslen(cursor.section))) {
             ArchiveEntry *entry=find_entry(archive,cursor.section);
             if (entry) entry->scheduled=date_parse(value);
         }
@@ -165,15 +171,30 @@ static BOOL calendar_load(Archive *archive) {
     free(text); archive->calendar_dirty=FALSE; return TRUE;
 }
 
+/* The directory scan already returned the TXT timestamp. Convert only on
+   first use in the Edited view, with the offset for the day of the edit. */
+static unsigned edited_day(ArchiveEntry *entry, TIME_ZONE_INFORMATION *zone) {
+    SYSTEMTIME utc, local;
+    if (!entry->edited) {
+        entry->edited = entry->date;
+        if ((entry->written.dwHighDateTime || entry->written.dwLowDateTime) &&
+            FileTimeToSystemTime(&entry->written, &utc) &&
+            SystemTimeToTzSpecificLocalTime(zone, &utc, &local) && local.wYear <= DATE_MAX_YEAR)
+            entry->edited = local.wYear * 10000u + local.wMonth * 100u + local.wDay;
+    }
+    return entry->edited;
+}
+
 /* Counting buckets keep each day's references contiguous without changing
    the archive's creation-date ordering. Rebuilds reuse the existing vector. */
 static void calendar_update(Archive *archive) {
     unsigned counts[366]={0};
+    TIME_ZONE_INFORMATION zone;
     int positions[366], i, year;
     if (!archive->calendar_view || !archive->calendar) return;
     calendar_list_close(archive->window);
     memset(archive->day_offsets,0,sizeof(archive->day_offsets));
-    if (archive->calendar_dirty && !calendar_load(archive)) {
+    if (!archive->show_edits && archive->calendar_dirty && !calendar_load(archive)) {
         calendar_counts(archive->calendar,counts);
         SetWindowTextW(archive->window,L"Calendar - Dates could not be read. Press F5 to retry."); return;
     }
@@ -183,8 +204,11 @@ static void calendar_update(Archive *archive) {
         archive->day_entries=entries; archive->day_capacity=archive->count;
     }
     year=calendar_year(archive->calendar);
+    if (archive->show_edits && GetTimeZoneInformation(&zone) == TIME_ZONE_ID_INVALID)
+        memset(&zone, 0, sizeof(zone));
     for (i=0;i<archive->visible;++i) {
-        unsigned date=archive->entries[entry_index(archive,i)].scheduled;
+        ArchiveEntry *entry=&archive->entries[entry_index(archive,i)];
+        unsigned date=archive->show_edits ? edited_day(entry,&zone) : entry->scheduled;
         if ((int)(date/10000)==year) ++counts[date_ordinal(date)];
     }
     archive->day_offsets[0]=0;
@@ -194,7 +218,7 @@ static void calendar_update(Archive *archive) {
     }
     for (i=0;i<archive->visible;++i) {
         int index=entry_index(archive,i);
-        unsigned date=archive->entries[index].scheduled;
+        unsigned date=archive->show_edits ? archive->entries[index].edited : archive->entries[index].scheduled;
         if ((int)(date/10000)==year) archive->day_entries[positions[date_ordinal(date)]++]=index;
     }
     calendar_counts(archive->calendar,counts);
@@ -249,8 +273,7 @@ static BOOL scan_archive(Archive *archive, ArchiveEntry **result, int *total) {
         FILETIME local;
         ArchiveEntry *entry;
         if ((found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || (!found.nFileSizeHigh && !found.nFileSizeLow) ||
-            length < 6 || length - 4 >= 80 ||
-            (wcsncmp(found.cFileName, L"note-", 5) && wcsncmp(found.cFileName, L"nota-", 5))) continue;
+            length < 6 || !metadata_note_id(found.cFileName, length-4)) continue;
         if (count == capacity) {
             int next_capacity;
             ArchiveEntry *next;
@@ -264,6 +287,7 @@ static BOOL scan_archive(Archive *archive, ArchiveEntry **result, int *total) {
         memset(entry, 0, sizeof(*entry));
         wcsncpy_s(entry->id, 80, found.cFileName, length - 4);
         entry->date = date_from_id(entry->id);
+        entry->written = found.ftLastWriteTime;
         if (!entry->date && FileTimeToLocalFileTime(&found.ftCreationTime, &local) && FileTimeToSystemTime(&local, &time))
             entry->date = time.wYear * 10000u + time.wMonth * 100u + time.wDay;
         ++count;
@@ -375,7 +399,7 @@ static BOOL refresh_archive(Archive *archive, BOOL reload) {
     for (i = 0; i < count; ++i) {
         while (old < archive->count && compare_entries(&archive->entries[old], &entries[i]) < 0) ++old;
         if (old < archive->count && !compare_entries(&archive->entries[old], &entries[i])) {
-            if (!reload) {
+            if (!reload && !CompareFileTime(&entries[i].written, &archive->entries[old].written)) {
                 entries[i] = archive->entries[old];
                 archive->entries[old].preview = NULL;
                 archive->entries[old].tags = NULL;
@@ -663,7 +687,7 @@ static LRESULT draw_preview(Archive *archive, NMLVCUSTOMDRAW *draw) {
 
 static RECT search_bounds(const Archive *archive, const RECT *client) {
     int gap = archive_scaled(archive, 8);
-    RECT field = {archive->calendar_view ? gap : archive_scaled(archive, 174) + gap * 2, gap,
+    RECT field = {archive_scaled(archive, 174) + gap * 2, gap,
                   client->right - gap * 3 - archive_scaled(archive, 134), gap + archive_scaled(archive, 34)};
     return field;
 }
@@ -723,8 +747,8 @@ static void calendar_mode(Archive *archive, BOOL enabled) {
     ShowWindow(archive->list,enabled ? SW_HIDE : SW_SHOW);
     ShowWindow(archive->tree,!enabled && !archive->tags_view ? SW_SHOW : SW_HIDE);
     ShowWindow(archive->tag_tree,!enabled && archive->tags_view ? SW_SHOW : SW_HIDE);
-    ShowWindow(archive->tag_button,enabled ? SW_HIDE : SW_SHOW);
-    ShowWindow(archive->date_button,enabled ? SW_HIDE : SW_SHOW);
+    SetWindowTextW(archive->tag_button,enabled ? L"Assigned" : L"Tags");
+    SetWindowTextW(archive->date_button,enabled ? L"Edited" : L"Date");
     ShowWindow(archive->calendar,enabled ? SW_SHOW : SW_HIDE);
     filter_archive(archive,archive->filter);
     archive_layout(archive);
@@ -825,9 +849,12 @@ static void schedule_search(Archive *archive) {
     archive->visible = archive->searching ? 0 : archive->range;
     ListView_SetItemCountEx(archive->list, archive->visible, LVSICF_NOSCROLL);
     InvalidateRect(archive->list, NULL, TRUE);
-    if (archive->searching) SetTimer(archive->window, SEARCH_TIMER, 150, NULL);
+    archive->pending_key = 0;
+    archive->waiting_for_input = archive->searching;
     search_status(archive);
     calendar_update(archive);
+    if (archive->waiting_for_input && !SetTimer(archive->window, SEARCH_TIMER, 150, NULL))
+        start_search(archive);
 }
 
 static void start_search(Archive *archive) {
@@ -835,6 +862,8 @@ static void start_search(Archive *archive) {
     wchar_t query[SEARCH_CAP];
     int i;
     BOOL ok = FALSE;
+    if (!archive->waiting_for_input) return;
+    archive->waiting_for_input = FALSE;
     KillTimer(archive->window, SEARCH_TIMER);
     GetWindowTextW(archive->search, query, SEARCH_CAP);
     if (!archive->worker) archive->worker = search_create(archive->window, ARCHIVE_SEARCH_DONE);
@@ -849,6 +878,17 @@ static void start_search(Archive *archive) {
     }
     free(items);
     if (!ok) { archive->searching = FALSE; SetWindowTextW(archive->window, L"Notes archive - Search could not start. Press F5 to retry."); }
+}
+
+static void accept_first_result(Archive *archive) {
+    UINT key = archive->pending_key;
+    archive->pending_key = 0;
+    if (!key || !archive->visible || archive->calendar_view || GetFocus() != archive->search) return;
+    if (key == VK_RETURN) open_archive_item(archive, 0);
+    else {
+        SetFocus(archive->list);
+        ListView_SetItemState(archive->list, 0, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+    }
 }
 
 static void finish_search(Archive *archive) {
@@ -902,6 +942,7 @@ static void finish_search(Archive *archive) {
     ListView_Arrange(archive->list, LVA_DEFAULT); InvalidateRect(archive->list, NULL, TRUE);
     search_status(archive);
     calendar_update(archive);
+    accept_first_result(archive);
 }
 
 static void recheck_note(Archive *archive, int index) {
@@ -924,8 +965,9 @@ static LRESULT CALLBACK archive_input_proc(HWND window, UINT message, WPARAM wpa
                                           UINT_PTR subclass, DWORD_PTR data) {
     Archive *archive = (Archive *)data;
     (void)subclass;
+    if (window == archive->search && message == WM_KILLFOCUS) archive->pending_key = 0;
     if (message == WM_KEYDOWN) {
-        if (wparam == 'F' && GetKeyState(VK_CONTROL) < 0) {
+        if (wparam == 'F' && GetKeyState(VK_CONTROL) < 0 && GetKeyState(VK_MENU) >= 0) {
             SetFocus(archive->search); SendMessageW(archive->search, EM_SETSEL, 0, -1); return 0;
         }
         if (wparam == VK_ESCAPE) {
@@ -938,20 +980,17 @@ static LRESULT CALLBACK archive_input_proc(HWND window, UINT message, WPARAM wpa
         }
         if (window == archive->search && (wparam == VK_RETURN || wparam == VK_DOWN)) {
             if (archive->calendar_view) { SetFocus(archive->calendar); return 0; }
-            if (archive->visible) {
-                if (wparam == VK_RETURN) open_archive_item(archive, 0);
-                else {
-                    SetFocus(archive->list);
-                    ListView_SetItemState(archive->list, 0, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
-                }
-            }
+            /* A fast Return starts the queued query now. Never open a stale hit. */
+            archive->pending_key = (UINT)wparam;
+            if (!archive->searching) accept_first_result(archive);
+            else if (archive->waiting_for_input) start_search(archive);
             return 0;
         }
         if (wparam == VK_TAB) {
             HWND controls[] = {archive->search,archive->clear,archive->location,archive->calendar_button,
-                archive->calendar_view ? archive->calendar : archive->tag_button,archive->date_button,
-                archive->tags_view ? archive->tag_tree : archive->tree,archive->list};
-            int count=archive->calendar_view ? 5 : 8, i, direction=GetKeyState(VK_SHIFT)<0 ? count-1 : 1;
+                archive->tag_button,archive->date_button,
+                archive->calendar_view ? archive->calendar : archive->tags_view ? archive->tag_tree : archive->tree,archive->list};
+            int count=archive->calendar_view ? 7 : 8, i, direction=GetKeyState(VK_SHIFT)<0 ? count-1 : 1;
             for (i=0;i<count;++i) if (window==controls[i]) { SetFocus(controls[(i+direction)%count]); break; }
             return 0;
         }
@@ -1097,9 +1136,10 @@ static LRESULT CALLBACK archive_proc(HWND window, UINT message, WPARAM wparam, L
         BOOL mode = draw->CtlID == TAG_BUTTON || draw->CtlID == DATE_BUTTON;
         BOOL calendar = draw->CtlID == CALENDAR_BUTTON;
         BOOL location = draw->CtlID == LOCATION_BUTTON || calendar;
-        BOOL active = calendar ? archive->calendar_view : mode && ((draw->CtlID == TAG_BUTTON) == archive->tags_view);
+        BOOL active = calendar ? archive->calendar_view : mode && ((draw->CtlID == TAG_BUTTON) ==
+                      (archive->calendar_view ? !archive->show_edits : archive->tags_view));
         HGDIOBJ font = SelectObject(draw->hDC, active ? archive->bold : archive->font);
-        const wchar_t *text = location ? L"Archive" : mode ? (draw->CtlID == TAG_BUTTON ? L"Tags" : L"Date") : L"×";
+        wchar_t text[32];
         HBRUSH brush = (HBRUSH)GetStockObject(DC_BRUSH);
         SetDCBrushColor(draw->hDC, active || (draw->itemState & ODS_SELECTED) ? ARCHIVE_SELECTION :
                                   mode || location ? ARCHIVE_SIDEBAR : ARCHIVE_PAPER);
@@ -1109,7 +1149,11 @@ static LRESULT CALLBACK archive_proc(HWND window, UINT message, WPARAM wparam, L
         }
         SetTextColor(draw->hDC, ARCHIVE_INK); SetBkMode(draw->hDC, TRANSPARENT);
         if (calendar) calendar_icon(draw->hDC,rect,ARCHIVE_INK,archive->calendar_view);
-        else DrawTextW(draw->hDC, text, -1, &rect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        else {
+            if (mode || location) GetWindowTextW(draw->hwndItem,text,32);
+            else wcscpy_s(text,32,L"×");
+            DrawTextW(draw->hDC, text, -1, &rect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        }
         if (draw->itemState & ODS_FOCUS) { InflateRect(&rect, -3, -3); DrawFocusRect(draw->hDC, &rect); }
         SelectObject(draw->hDC, font);
         return TRUE;
@@ -1124,6 +1168,16 @@ static LRESULT CALLBACK archive_proc(HWND window, UINT message, WPARAM wparam, L
             archive->actions.location(window); return 0;
         }
         if (LOWORD(wparam) == TAG_BUTTON || LOWORD(wparam) == DATE_BUTTON) {
+            if (archive->calendar_view) {
+                BOOL edits = LOWORD(wparam) == DATE_BUTTON;
+                if (archive->show_edits != edits) {
+                    archive->show_edits = edits;
+                    InvalidateRect(archive->tag_button,NULL,TRUE);
+                    InvalidateRect(archive->date_button,NULL,TRUE);
+                    calendar_update(archive);
+                }
+                return 0;
+            }
             sidebar_mode(archive, LOWORD(wparam) == TAG_BUTTON); return 0;
         }
         if (LOWORD(wparam) == 3 && HIWORD(wparam) == EN_CHANGE) {
@@ -1182,7 +1236,7 @@ static LRESULT CALLBACK archive_proc(HWND window, UINT message, WPARAM wparam, L
         if (header->hwndFrom==archive->calendar) {
             if (header->code==CALENDAR_YEAR) calendar_update(archive);
             if (header->code==CALENDAR_DAY) calendar_open_day(archive,((CalendarEvent *)lparam)->date);
-            if (header->code==CALENDAR_LEAVE) SetFocus(((CalendarEvent *)lparam)->date ? archive->calendar_button : archive->search);
+            if (header->code==CALENDAR_LEAVE) SetFocus(((CalendarEvent *)lparam)->date ? archive->date_button : archive->search);
             return 0;
         }
         if (header->hwndFrom == archive->tree || header->hwndFrom == archive->tag_tree) {
@@ -1371,11 +1425,18 @@ void archive_changed(const wchar_t *id, BOOL present, unsigned changes) {
     if (archive->tags_dirty && archive->tags_view && !archive->rebuilding && !archive->tags_pending)
         archive->tags_pending = PostMessageW(archive_window, ARCHIVE_TAGS_REFRESH, 0, 0);
     if (entry && present) {
+        BOOL day_changed = FALSE;
+        if (changes & ARCHIVE_TEXT_CHANGED) {
+            unsigned today = calendar_today();
+            day_changed = entry->edited != today;
+            entry->edited = today;
+        }
         i = (int)(entry - archive->entries);
         free(entry->preview); entry->preview = NULL; entry->loaded = FALSE;
         free(entry->tags); entry->tags = NULL;
         free(entry->excerpt); entry->excerpt = NULL;
-        if (archive->calendar_view && archive->calendar_dirty && !archive->rebuilding) calendar_update(archive);
+        if (archive->calendar_view && !archive->rebuilding &&
+            (archive->show_edits ? day_changed : archive->calendar_dirty)) calendar_update(archive);
         if ((GetWindowTextLengthW(archive->search) || (!archive->calendar_view && archive->tags_view && *archive->tag_filter)) && !archive->rebuilding) {
             recheck_note(archive, i); return;
         }
@@ -1400,7 +1461,7 @@ void archive_date_changed(const wchar_t *id, unsigned date) {
         archive->calendar_dirty=TRUE; archive_changed(id,TRUE,0); return;
     }
     entry->scheduled=date;
-    if (!archive->rebuilding) calendar_update(archive);
+    if (!archive->show_edits && !archive->rebuilding) calendar_update(archive);
 }
 
 void archive_close(void) {
