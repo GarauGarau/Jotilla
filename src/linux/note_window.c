@@ -471,6 +471,12 @@ static void set_save_error(GtkWidget *window, gboolean failed)
 }
 
 /* Salva il contenuto e lo stato della finestra. */
+static void notify_archive(GtkWidget *window, Note *note)
+{
+    ChangedHook *hook = g_object_get_data(G_OBJECT(window), "changed-hook");
+    if (hook && hook->fn) hook->fn(note, hook->data);
+}
+
 static gboolean save_now(GtkWidget *window)
 {
     Store *store = window_store(window);
@@ -478,6 +484,7 @@ static gboolean save_now(GtkWidget *window)
     GtkTextView *view = window_view(window);
     gboolean saved = TRUE;
     gboolean changed = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(window), "editor-dirty"));
+    gboolean refresh = changed || (note && note->text_dirty);
 
     if (GPOINTER_TO_INT(g_object_get_data(G_OBJECT(window), "destroyed")))
         return TRUE;
@@ -553,11 +560,7 @@ static gboolean save_now(GtkWidget *window)
         }
     }
 
-    {
-        ChangedHook *hook = g_object_get_data(G_OBJECT(window), "changed-hook");
-        if (saved && changed && hook != NULL && hook->fn != NULL)
-            hook->fn(note, hook->data);
-    }
+    if (saved && refresh) notify_archive(window, note);
     return saved;
 }
 
@@ -1957,8 +1960,7 @@ static void on_tags_activate(GtkMenuItem *item, gpointer data)
         if (gtk_dialog_run(GTK_DIALOG(dialog)) != GTK_RESPONSE_ACCEPT)
             break;
         if (store_set_tags(store, note, gtk_entry_get_text(GTK_ENTRY(entry)))) {
-            touch(window);
-            save_now(window);
+            notify_archive(window, note);
             update_title(window);
             break;
         }
@@ -1989,8 +1991,8 @@ static void on_calendar_picked(guint32 date, gpointer data)
     if (!save_now(window) || !note->persisted || (date && !date_valid(date))) return;
     guint32 previous = note->date;
     note->date = date;
-    touch(window);
     if (!save_now(window)) note->date = previous;
+    else notify_archive(window, note);
     update_date_tooltip(window);
 }
 
@@ -2050,7 +2052,6 @@ static void on_edit_title_activate(GtkMenuItem *item, gpointer data)
         note->title = title;
         note->has_title = (title != NULL);
         update_title(window);
-        touch(window);
         save_now(window);
     }
 
@@ -2124,6 +2125,7 @@ static gboolean delete_empty_note(GtkWidget *window)
         return FALSE;
     }
     g_object_set_data(G_OBJECT(window), "note", NULL);
+    notify_archive(window, NULL);
     return TRUE;
 }
 
@@ -3682,7 +3684,7 @@ void note_window_save(GtkWidget *window)
 /* Salva la nota e riferisce l'esito (per bloccare la chiusura). */
 gboolean note_window_flush(GtkWidget *window)
 {
-    return window != NULL ? save_now(window) : TRUE;
+    return !window || !g_object_get_data(G_OBJECT(window), "dirty") || save_now(window);
 }
 
 /* Imposta il callback di nuova nota. */

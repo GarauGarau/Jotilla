@@ -11,7 +11,8 @@
 
 /* Indica se il display corrente e' Wayland. */
 gboolean platform_is_wayland(void)
-{    GdkDisplay *display = gdk_display_get_default();
+{
+    GdkDisplay *display = gdk_display_get_default();
 
     if (display == NULL)
         return FALSE;
@@ -25,7 +26,8 @@ gboolean platform_is_wayland(void)
 
 /* Restituisce il nome del backend display ("wayland"/"x11"/"unknown"). */
 const char *platform_name(void)
-{    GdkDisplay *display = gdk_display_get_default();
+{
+    GdkDisplay *display = gdk_display_get_default();
 
     if (display == NULL)
         return "unknown";
@@ -45,7 +47,8 @@ const char *platform_name(void)
 
 /* Imposta always-on-top, avvisando su Wayland (supporto non garantito). */
 void platform_set_keep_above(GtkWidget *window, gboolean above)
-{    if (window == NULL)
+{
+    if (window == NULL)
         return;
 
     if (platform_is_wayland())
@@ -58,7 +61,8 @@ void platform_set_keep_above(GtkWidget *window, gboolean above)
 
 /* Imposta finestra appiccicosa (solo X11). */
 void platform_set_sticky(GtkWidget *window, gboolean sticky)
-{    if (window == NULL)
+{
+    if (window == NULL)
         return;
 
     if (platform_is_wayland()) {
@@ -179,13 +183,15 @@ static gboolean platform_portable(void)
 
 /* Percorso del file .desktop di autostart dell'utente. */
 static char *platform_autostart_path(void)
-{    return g_build_filename(g_get_user_config_dir(), "autostart",
+{
+    return g_build_filename(g_get_user_config_dir(), "autostart",
                             "org.jotilla.Jotilla.desktop", NULL);
 }
 
 /* True se la voce autostart esiste. */
 gboolean platform_autostart_enabled(void)
-{    char *path;
+{
+    char *path;
     gboolean exists;
 
     if (platform_portable())
@@ -198,7 +204,8 @@ gboolean platform_autostart_enabled(void)
 
 /* Crea o rimuove la voce autostart puntando all'eseguibile corrente. */
 gboolean platform_autostart_set(gboolean enabled)
-{    char *path = platform_autostart_path();
+{
+    char *path = platform_autostart_path();
     gboolean ok = FALSE;
 
     if (!enabled) {

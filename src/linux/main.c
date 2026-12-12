@@ -51,7 +51,8 @@ static void report_ui_error(const char *message)
 
 /* Carica l'identita' dell'ultima nota usata da questo archivio. */
 static void load_last_note(AppCtx *ctx)
-{    char *id;
+{
+    char *id;
 
     if (ctx == NULL)
         return;
@@ -72,7 +73,8 @@ static void load_last_note(AppCtx *ctx)
 
 /* Ricorda la nota attiva senza trattenere puntatori a note liberate. */
 static void remember_note(AppCtx *ctx, Note *note)
-{    if (ctx == NULL || note == NULL || note->id == NULL || ctx->restoring)
+{
+    if (ctx == NULL || note == NULL || note->id == NULL || ctx->restoring)
         return;
     if (g_strcmp0(ctx->last_note, note->id) == 0)
         return;
@@ -83,7 +85,8 @@ static void remember_note(AppCtx *ctx, Note *note)
 
 /* Persiste l'ultima nota nella sezione [app] dell'archivio. */
 static gboolean save_last_note(AppCtx *ctx)
-{    if (ctx == NULL || ctx->store == NULL || !ctx->last_note_dirty)
+{
+    if (ctx == NULL || ctx->store == NULL || !ctx->last_note_dirty)
         return TRUE;
     if (!store_app_set_string(ctx->store, "last_note",
                               ctx->last_note != NULL ? ctx->last_note : ""))
@@ -94,7 +97,8 @@ static gboolean save_last_note(AppCtx *ctx)
 
 /* Callback di focus della nota. */
 static void on_note_focused(Note *note, gpointer data)
-{    remember_note(data, note);
+{
+    remember_note(data, note);
 }
 
 /* Salva tutte le finestre nota aperte (usato alla chiusura). */
@@ -110,7 +114,8 @@ static gboolean save_open_notes(AppCtx *ctx)
 
 /* A second explicit app launch creates a note. */
 static void on_app_activate(GApplication *app, gpointer data)
-{    AppCtx *ctx = data;
+{
+    AppCtx *ctx = data;
 
     (void)app;
     if (ctx == NULL || ctx->store == NULL)
@@ -121,7 +126,8 @@ static void on_app_activate(GApplication *app, gpointer data)
 
 /* Aggiorna l'archivio quando una nota cambia. */
 static void on_note_changed(Note *note, gpointer data)
-{    AppCtx *ctx = data;
+{
+    AppCtx *ctx = data;
     (void)note;
     if (ctx->archive != NULL)
         archive_window_refresh(ctx->archive);
@@ -129,7 +135,8 @@ static void on_note_changed(Note *note, gpointer data)
 
 /* Crea una nuova nota e la apre. */
 static void on_new_note(gpointer data)
-{    AppCtx *ctx = data;
+{
+    AppCtx *ctx = data;
     Note *note = store_new(ctx->store, "");
     if (note != NULL)
         open_note(ctx, note);
@@ -137,7 +144,8 @@ static void on_new_note(gpointer data)
 
 /* Nuova nota dall'hotkey globale: usa il puntatore quando disponibile. */
 static void on_hotkey_new_note(gpointer data)
-{    AppCtx *ctx = data;
+{
+    AppCtx *ctx = data;
     Note *note;
     gint x, y;
     gboolean positioned = FALSE;
@@ -166,7 +174,8 @@ static void on_hotkey_new_note(gpointer data)
 
 /* Chiude una finestra nota prima che l'archivio ne elimini i file. */
 static void on_archive_delete(const char *id, gpointer data)
-{    AppCtx *ctx = data;
+{
+    AppCtx *ctx = data;
     guint i;
 
     if (ctx == NULL || ctx->note_windows == NULL || id == NULL)
@@ -185,7 +194,8 @@ static void on_archive_delete(const char *id, gpointer data)
 
 /* Apre una nota selezionata dall'archivio. */
 static void on_archive_open(Note *note, gpointer data)
-{    open_note(data, note);
+{
+    open_note(data, note);
 }
 
 /* Keep windows and store alive until transfer, locking and path commit
@@ -226,7 +236,8 @@ static void on_archive_change(const char *path, gboolean move, gpointer data)
 
 /* Mostra o crea la finestra archivio. */
 static void on_show_archive(gpointer data)
-{    AppCtx *ctx = data;
+{
+    AppCtx *ctx = data;
     if (ctx->archive == NULL) {
         ctx->archive = archive_window_new(ctx->store);
         archive_window_set_open_callback(ctx->archive, on_archive_open, ctx);
@@ -259,7 +270,8 @@ static void activate_search(GSimpleAction *action, GVariant *parameter, gpointer
 
 /* Richiama l'ultima nota usata; se manca apre l'archivio. */
 static void on_recall_note(gpointer data)
-{    AppCtx *ctx = data;
+{
+    AppCtx *ctx = data;
     Note *note = NULL;
     guint i;
 
@@ -287,7 +299,8 @@ static void on_recall_note(gpointer data)
 
 /* Esce dall'app se non restano finestre. */
 static gboolean maybe_quit_idle(gpointer data)
-{    AppCtx *ctx = data;
+{
+    AppCtx *ctx = data;
 
     if (ctx == NULL)
         return G_SOURCE_REMOVE;
@@ -303,7 +316,8 @@ static gboolean maybe_quit_idle(gpointer data)
 
 /* Salva la nota e aggiorna il contatore finestre alla chiusura. */
 static void on_note_destroy(GtkWidget *widget, gpointer data)
-{    NoteRef *ref = data;
+{
+    NoteRef *ref = data;
 
     if (ref != NULL) {
         if (ref->ctx->note_windows != NULL)
@@ -332,7 +346,8 @@ static void on_note_destroy(GtkWidget *widget, gpointer data)
 
 /* Resetta l'archivio e aggiorna il contatore finestre. */
 static void on_archive_destroy(GtkWidget *widget, gpointer data)
-{    AppCtx *ctx = data;
+{
+    AppCtx *ctx = data;
     (void)widget;
     if (ctx != NULL) {
         ctx->archive = NULL;
@@ -344,7 +359,8 @@ static void on_archive_destroy(GtkWidget *widget, gpointer data)
 
 /* Apre una nota in nuova finestra, salvandola e collegando callback. */
 static void open_note(AppCtx *ctx, Note *note)
-{    GtkWidget *window;
+{
+    GtkWidget *window;
     NoteRef *ref;
     GError *err = NULL;
 
@@ -404,7 +420,8 @@ static void open_note(AppCtx *ctx, Note *note)
 
 /* Forza l'uscita dal ciclo GTK (smoke test). */
 static gboolean quit_loop(gpointer data)
-{    (void)data;
+{
+    (void)data;
     gtk_main_quit();
     return G_SOURCE_REMOVE;
 }
@@ -413,7 +430,8 @@ static gboolean quit_loop(gpointer data)
 
 /* Disegna l'icona del tray: quadrato giallo arrotondato con punto scuro. */
 static GdkPixbuf *make_tray_pixbuf(void)
-{    const int size = 22;
+{
+    const int size = 22;
     cairo_surface_t *surface;
     cairo_t *cr;
     GdkPixbuf *pixbuf;
@@ -454,7 +472,8 @@ static GdkPixbuf *make_tray_pixbuf(void)
 
 /* Timer del click singolo: crea una nota solo se non arriva un doppio. */
 static gboolean tray_click_timeout(gpointer data)
-{    AppCtx *ctx = data;
+{
+    AppCtx *ctx = data;
 
     ctx->tray_click_timer = 0;
     if (ctx->tray_clicks == 1)
@@ -465,7 +484,8 @@ static gboolean tray_click_timeout(gpointer data)
 
 /* Click sinistro sul tray: singolo = ultima nota, doppio = archivio. */
 static void on_tray_activate(GtkStatusIcon *icon, gpointer data)
-{    AppCtx *ctx = data;
+{
+    AppCtx *ctx = data;
 
     (void)icon;
     ctx->tray_clicks++;
@@ -484,19 +504,22 @@ static void on_tray_activate(GtkStatusIcon *icon, gpointer data)
 
 /* Voce menu "Browse notes". */
 static void on_tray_browse(GtkMenuItem *item, gpointer data)
-{    (void)item;
+{
+    (void)item;
     on_show_archive(data);
 }
 
 /* Voce menu "New note". */
 static void on_tray_new(GtkMenuItem *item, gpointer data)
-{    (void)item;
+{
+    (void)item;
     on_new_note(data);
 }
 
 /* Voce menu "Exit": salva le note e termina il ciclo. */
 static void on_tray_exit(GtkMenuItem *item, gpointer data)
-{    AppCtx *ctx = data;
+{
+    AppCtx *ctx = data;
 
     (void)item;
     if (!save_open_notes(ctx)) {
@@ -513,7 +536,8 @@ static void on_tray_exit(GtkMenuItem *item, gpointer data)
 
 /* Voce menu "Start at login". */
 static void on_tray_startup_toggled(GtkCheckMenuItem *item, gpointer data)
-{    AppCtx *ctx = data;
+{
+    AppCtx *ctx = data;
     gboolean enabled = gtk_check_menu_item_get_active(item);
 
     if (!platform_autostart_set(enabled)) {
@@ -531,7 +555,8 @@ static void on_tray_startup_toggled(GtkCheckMenuItem *item, gpointer data)
 
 /* Sincronizza il check "Start at login" con lo stato su disco. */
 static void update_tray_startup_item(AppCtx *ctx)
-{    gboolean enabled;
+{
+    gboolean enabled;
 
     if (ctx->tray_startup_item == NULL)
         return;
@@ -548,7 +573,8 @@ static void update_tray_startup_item(AppCtx *ctx)
 /* Apre il menu contestuale del tray. */
 static void on_tray_popup(GtkStatusIcon *icon, guint button,
                           guint activate_time, gpointer data)
-{    AppCtx *ctx = data;
+{
+    AppCtx *ctx = data;
 
     if (ctx->tray_menu == NULL)
         return;
@@ -673,7 +699,8 @@ static void teardown(AppCtx *ctx, GApplication *gapp)
 
 /* Esegue test interni su store e ricerca, poi pulisce. */
 static int run_self_test(const char *archive_dir, const char *config_dir)
-{    char *tmp = g_dir_make_tmp("jotilla-selftest-XXXXXX", NULL);
+{
+    char *tmp = g_dir_make_tmp("jotilla-selftest-XXXXXX", NULL);
     char *notes = archive_dir != NULL ? g_strdup(archive_dir) : g_build_filename(tmp, "notes", NULL);
     char *cfg = config_dir != NULL ? g_strdup(config_dir) : g_build_filename(tmp, "cfg", NULL);
     GError *err = NULL;
@@ -745,7 +772,8 @@ out:
 
 /* Inizializza GTK, apre store e note, avvia il ciclo principale. */
 int main(int argc, char **argv)
-{    char *archive_dir = NULL;
+{
+    char *archive_dir = NULL;
     char *config_dir = NULL;
     gboolean self_test = FALSE;
     gboolean smoke_test = FALSE, search = FALSE, startup = FALSE, create = FALSE;

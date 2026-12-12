@@ -3,6 +3,7 @@
 #include <glib.h>
 #include <glib/gstdio.h>
 #include <string.h>
+#include <time.h>
 #include <utime.h>
 
 #include "date.h"
@@ -702,7 +703,9 @@ static void test_edit_days_and_transfer(void) {
     g_autofree char *path = g_build_filename(a, "note-2001-02-01_10-10-10-000-001.txt", NULL);
     g_autofree char *other = g_build_filename(a, "private.txt", NULL);
     g_autofree char *busy = g_build_filename(b, "unrelated", NULL);
-    struct utimbuf stamp = { 1078056000, 1078056000 };
+    struct tm day = { .tm_year = 104, .tm_mon = 1, .tm_mday = 29, .tm_hour = 12, .tm_isdst = -1 };
+    time_t noon = mktime(&day);
+    struct utimbuf stamp = { noon, noon };
     gboolean left;
     GStatBuf before, after;
     g_assert_no_error(err);
@@ -759,6 +762,23 @@ static void test_edit_days_and_transfer(void) {
     GPtrArray *hits = store_search(moved, "riunione", NULL, &err);
     g_assert_cmpuint(hits->len, ==, 1);
     g_ptr_array_free(hits, TRUE);
+
+    /* Another tool may update notes.ini or the text while the editor is open. */
+    g_assert_true(g_file_set_contents(moved->notes_ini, "[app]\nexternal=42\n", -1, &err));
+    g_assert_true(store_set_tags(moved, note, "updated"));
+    g_assert_cmpint(store_app_get_int(moved, "external", 0), ==, 42);
+    g_autofree char *changed = g_build_filename(b, "note-2001-02-01_10-10-10-000-001.txt", NULL);
+    g_assert_true(g_file_set_contents(changed, "external change", -1, &err));
+    g_assert_cmpint(g_utime(changed, &stamp), ==, 0);
+    g_assert_false(store_save(moved, note, &err));
+    g_assert_error(err, G_FILE_ERROR, G_FILE_ERROR_FAILED);
+    g_clear_error(&err);
+    g_assert_false(store_delete(moved, id, &err));
+    g_assert_error(err, G_FILE_ERROR, G_FILE_ERROR_FAILED);
+    g_clear_error(&err);
+    g_autofree char *contents = NULL;
+    g_assert_true(g_file_get_contents(changed, &contents, NULL, &err));
+    g_assert_cmpstr(contents, ==, "external change");
     store_free(moved);
     remove_tree(root);
 }

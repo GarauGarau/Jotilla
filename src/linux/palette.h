@@ -10,7 +10,7 @@
 #define DEFAULT_PALETTE_COUNT 3
 enum { POPULAR_PALETTE_COUNT = 0
 #define POPULAR_PALETTE(...) + 1
-#include "popular_palettes.inc"
+#include "../popular_palettes.inc"
 #undef POPULAR_PALETTE
 };
 #define PALETTE_COUNT (DEFAULT_PALETTE_COUNT + POPULAR_PALETTE_COUNT)

@@ -37,6 +37,7 @@ typedef struct {
 typedef struct Ini {
     GPtrArray *entries;
     GHashTable *index;
+    GStatBuf file;
     gboolean dirty;
 } Ini;
 
@@ -315,7 +316,8 @@ static Ini *ini_load_file(const char *path)
     Ini *ini;
     GStatBuf info;
 
-    if (!path || g_stat(path, &info) != 0)
+    if (!path) return NULL;
+    if (g_lstat(path, &info) != 0)
         return errno == ENOENT ? ini_new() : NULL;
     if (!S_ISREG(info.st_mode) || info.st_size < 0 ||
         (guint64)info.st_size > NOTE_READ_MAX ||
@@ -326,10 +328,34 @@ static Ini *ini_load_file(const char *path)
         char *text = decode_ini(data, length, &text_length);
 
         ini = text && g_utf8_validate(text, (gssize)text_length, NULL) ? ini_parse(text) : NULL;
+        if (ini) ini->file = info;
         g_free(text);
     }
     g_free(data);
     return ini;
+}
+
+/* Keep external fields and other notes when writing a cached section. */
+static Ini *ini_for_update(Store *store, GError **err)
+{
+    Ini *ini = store->metadata;
+    GStatBuf info;
+    if (g_lstat(store->notes_ini, &info) == 0) {
+        const GStatBuf *old = &ini->file;
+        if (info.st_dev == old->st_dev && info.st_ino == old->st_ino &&
+            info.st_size == old->st_size && info.st_mtim.tv_sec == old->st_mtim.tv_sec &&
+            info.st_mtim.tv_nsec == old->st_mtim.tv_nsec)
+            return ini;
+        Ini *fresh = ini_load_file(store->notes_ini);
+        if (fresh) {
+            store->metadata = fresh;
+            ini_free(ini);
+            return fresh;
+        }
+    } else if (errno == ENOENT && !ini->file.st_mode) return ini;
+    g_set_error_literal(err, G_FILE_ERROR, G_FILE_ERROR_FAILED,
+                        "Cannot update notes.ini. Check the archive and reload it.");
+    return NULL;
 }
 
 static gboolean ini_write_file(Store *store, Ini *ini, GError **err)
@@ -349,6 +375,10 @@ static gboolean ini_write_file(Store *store, Ini *ini, GError **err)
     g_string_append_c(bytes, (char)0xfe);
     g_string_append_len(bytes, utf16, (gssize)utf16_length);
     ok = write_atomic(store->notes_ini, bytes->str, bytes->len, err);
+    if (ok && g_lstat(store->notes_ini, &ini->file) != 0) {
+        g_set_error_literal(err, G_FILE_ERROR, G_FILE_ERROR_FAILED, "Cannot verify notes.ini.");
+        ok = FALSE;
+    }
     if (ok) ini->dirty = FALSE;
     g_string_free(bytes, TRUE);
     g_free(utf16);
@@ -473,7 +503,7 @@ static void set_file_error(GError **err, int error_code, const char *action, con
                     "%s \"%s\": %s", action, path, g_strerror(error_code));
 }
 
-/* Scrive file in modo atomico con fallback diretto. */
+/* Sostituisce il file solo a salvataggio riuscito. */
 static gboolean write_atomic(const char *path, const char *data, gsize length, GError **err)
 {
     return g_file_set_contents_full(path, data ? data : "", (gssize)length,
@@ -710,7 +740,8 @@ static gint tag_compare(gconstpointer a, gconstpointer b)
 /* Update the changed section only. A body edit usually leaves notes.ini untouched. */
 static gboolean save_ini(Store *store, Note *note, GError **err)
 {
-    Ini *ini = store->metadata;
+    Ini *ini = ini_for_update(store, err);
+    if (!ini) return FALSE;
     ini_remove_key(ini, "app", "archive.path");
     ini_set_int(ini, note->id, "x", note->x);
     ini_set_int(ini, note->id, "y", note->y);
@@ -737,12 +768,6 @@ static gboolean save_ini(Store *store, Note *note, GError **err)
     return !ini->dirty || ini_write_file(store, ini, err);
 }
 
-static gboolean remove_ini_group(Store *store, const char *id, GError **err)
-{
-    Ini *ini = store->metadata;
-    ini_remove_section(ini, id);
-    return !ini->dirty || ini_write_file(store, ini, err);
-}
 
 /* Cancella file txt/rtf di una nota. */
 static gboolean remove_note_files(Store *store, const char *id, GError **err)
@@ -1414,6 +1439,29 @@ void store_load_rich(Store *store, Note *note)
     }
 }
 
+static gboolean check_note_file(Note *note, const char *path, GError **err)
+{
+    GStatBuf info;
+    gboolean exists = g_lstat(path, &info) == 0;
+    if (exists ? note->persisted && S_ISREG(info.st_mode) &&
+                 note->written_sec == info.st_mtim.tv_sec && note->written_nsec == info.st_mtim.tv_nsec
+               : !note->persisted && errno == ENOENT)
+        return TRUE;
+    g_set_error_literal(err, G_FILE_ERROR, G_FILE_ERROR_FAILED,
+                        "The file changed outside Jotilla. The original was kept.");
+    return FALSE;
+}
+
+static gboolean erase_note(Store *store, Note *note, GError **err)
+{
+    Ini *ini = ini_for_update(store, err);
+    if (!ini || !remove_note_files(store, note->id, err)) return FALSE;
+    note->date = note->edited = 0;
+    note->persisted = note->text_dirty = note->rich_dirty = FALSE;
+    ini_remove_section(ini, note->id);
+    return !ini->dirty || ini_write_file(store, ini, err);
+}
+
 gboolean store_flush(Store *store, Note *note, GError **err)
 {
     GStatBuf info;
@@ -1431,20 +1479,9 @@ gboolean store_flush(Store *store, Note *note, GError **err)
     if (!note->persisted && text_is_blank(note->text) && text_is_blank(note->title))
         return TRUE;
     g_autofree char *path = note_file_path(store, note->id, "txt");
-    gboolean exists = g_lstat(path, &info) == 0;
-    if ((exists && (!note->persisted || !S_ISREG(info.st_mode) ||
-         note->written_sec != info.st_mtim.tv_sec || note->written_nsec != info.st_mtim.tv_nsec)) ||
-        (!exists && (note->persisted || errno != ENOENT))) {
-        g_set_error_literal(err, G_FILE_ERROR, G_FILE_ERROR_FAILED,
-                            "The file changed outside Jotilla. The original was kept.");
-        return FALSE;
-    }
-    if (text_is_blank(note->text) && text_is_blank(note->title)) {
-        if (!remove_note_files(store, note->id, err)) return FALSE;
-        note->date = note->edited = 0;
-        note->persisted = note->text_dirty = note->rich_dirty = FALSE;
-        return remove_ini_group(store, note->id, err);
-    }
+    if (!check_note_file(note, path, err)) return FALSE;
+    if (text_is_blank(note->text) && text_is_blank(note->title))
+        return erase_note(store, note, err);
     /* A reader only accepts formatting that matches the authoritative TXT. */
     if (note->rich_dirty && note->rtf) {
         g_autofree char *rich = note_file_path(store, note->id, "rtf");
@@ -1492,10 +1529,12 @@ gboolean store_delete(Store *store, const char *id, GError **err)
     if (index < 0)
         return FALSE;
 
-    if (!remove_note_files(store, id, err))
-        return FALSE;
-
-    if (!remove_ini_group(store, id, err)) return FALSE;
+    Note *note = g_ptr_array_index(store->notes, (guint)index);
+    if (note->persisted) {
+        g_autofree char *path = note_file_path(store, id, "txt");
+        if (!check_note_file(note, path, err) || !erase_note(store, note, err))
+            return FALSE;
+    }
     g_ptr_array_remove_index(store->notes, (guint)index);
     return TRUE;
 }
@@ -1811,7 +1850,7 @@ int store_app_get_int(Store *store, const char *key, int fallback)
 
 void store_app_set_int(Store *store, const char *key, int value)
 {
-    if (!store || !key) return;
+    if (!store || !key || !ini_for_update(store, NULL)) return;
     ini_set_int(store->metadata, "app", key, value);
     if (store->metadata->dirty) (void)ini_write_file(store, store->metadata, NULL);
 }
@@ -1823,7 +1862,7 @@ char *store_app_get_string(Store *store, const char *key)
 
 gboolean store_app_set_string(Store *store, const char *key, const char *value)
 {
-    if (!store || !key) return FALSE;
+    if (!store || !key || !ini_for_update(store, NULL)) return FALSE;
     ini_set(store->metadata, "app", key, value ? value : "");
     return !store->metadata->dirty || ini_write_file(store, store->metadata, NULL);
 }
