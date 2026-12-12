@@ -376,7 +376,12 @@ int main(void) { @autoreleasepool {
     for(NSInteger width=660;width<=1200;width+=180) { [browser.window setContentSize:NSMakeSize(width,480)]; pump(0.02); NSScrollView *scroll=[browser valueForKey:@"calendarScroll"]; check(NSContainsRect(browser.window.contentView.bounds,scroll.frame),"calendar fits resized browser"); }
     [browser toggleCalendar:nil]; [browser.window setContentSize:NSMakeSize(850,640)];
     NSSearchField *search=[browser valueForKey:@"search"]; search.stringValue=@"missing-term"; [browser refresh]; pump(0.25); check([[browser valueForKey:@"results"] count]==0,"full-text search excludes missing text");
-    search.stringValue=@"Body"; [browser refresh]; pump(0.25); check([[browser valueForKey:@"results"] count]==1,"full-text search returns saved note");
+    [browser focusSearch]; search.stringValue=@"Body";
+    [NSNotificationCenter.defaultCenter postNotificationName:NSControlTextDidChangeNotification object:search];
+    [browser.window sendEvent:key(browser.window,@"\r",36,0)]; pump(0.25);
+    check([[browser valueForKey:@"results"] count]==1,"full-text search returns saved note");
+    check(note.window.keyWindow,"Return waits for current search results and opens the first note");
+    [app browse:nil];
     search.stringValue=@"#work"; [browser refresh]; check([[browser valueForKey:@"results"] count]==1,"tag-only search resolves synchronously");
     search.stringValue=@"-#"; [browser refresh]; check([[browser valueForKey:@"results"] count]==0,"untagged filter"); search.stringValue=@""; [browser refresh];
     [browser.window performClose:nil]; [app browse:nil]; check([[browser valueForKey:@"results"] count]==1,"explorer reopens with notes");

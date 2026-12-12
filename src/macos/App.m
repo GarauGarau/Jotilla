@@ -124,7 +124,10 @@ static OSStatus hotkey(EventHandlerCallRef handler, EventRef event, void *contex
     if (!_hotkey || !_searchHotkey) NSLog(@"Jotilla: a global shortcut is unavailable. Use the menu bar item.");
     /* Restoring an existing session never activates the app or creates a note. */
     [self restore]; _launched=YES;
-    if (!self.store.records.count && !self.startup) [self newNote:nil];
+    if (!self.startup && !self.notes.count) {
+        if (self.store.records.count) [self recallNote:nil];
+        else [self newNote:nil];
+    }
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(screenChanged:) name:NSApplicationDidChangeScreenParametersNotification object:nil];
 }
 - (void)restore {

@@ -150,6 +150,9 @@ coordinates. Note state, palette indices, tags and calendar dates are shared.
 
 Use **Control+Option+Command+N** to create a note at the pointer or
 **Control+Option+Command+F** to search all notes from any app.
+Press Return in search to open the first result, even while filtering is in progress.
+Opening Jotilla with all saved notes closed recalls the last note or shows the
+explorer. Starting at login leaves closed notes in the archive.
 The calendar's **Assigned** view shows your chosen dates. **Edited** uses the
 local day of the last title or body save, including the first save. A change to
 tags, formatting or position preserves that date. External text drops copy by

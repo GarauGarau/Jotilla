@@ -1,5 +1,10 @@
 # macOS feature coverage and validation
 
+The [native workflow](https://github.com/GarauGarau/Jotilla/actions/workflows/macos.yml)
+builds the 1.11 preview for Apple Silicon and Intel. Tests now also cover the
+independent Assigned and Edited calendars, metadata-only changes, search and
+Return during filtering. The measurements below describe earlier local runs.
+
 Validated locally on 2026-11-09: Apple Silicon, macOS 15.3.1, Apple Command Line
 Tools with the macOS 15.5 SDK, deployment target macOS 13. This report distinguishes
 implemented behavior and automated evidence from environment-dependent release

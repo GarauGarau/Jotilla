@@ -111,7 +111,7 @@
     NSMutableSet<NSString *> *_pendingPreviews;
     NSTimer *_debounce;
     NSUInteger _generation, _cacheEpoch, _previewLoads;
-    BOOL _calendarVisible,_needsRefresh,_rebuilding;
+    BOOL _calendarVisible,_needsRefresh,_rebuilding,_searching,_openFirst;
     NSString *_sidebarFilter;
     NSPopover *_dayPopover;
     JNDayTable *_dayTable;
@@ -178,7 +178,7 @@
     if(_needsRefresh) [self refresh];
 }
 - (void)showNotes { if(_calendarVisible) [self toggleCalendar:nil]; }
-- (BOOL)windowShouldClose:(NSWindow *)sender { [self closeDay]; [sender orderOut:nil]; [_queue cancelAllOperations]; [_previewQueue cancelAllOperations]; [_pendingPreviews removeAllObjects]; ++_generation; _needsRefresh=YES; return NO; }
+- (BOOL)windowShouldClose:(NSWindow *)sender { [self closeDay]; [sender orderOut:nil]; [_queue cancelAllOperations]; [_previewQueue cancelAllOperations]; [_pendingPreviews removeAllObjects]; ++_generation; _needsRefresh=YES; _openFirst=NO; return NO; }
 - (void)windowDidMiniaturize:(NSNotification *)notification { (void)notification; [self windowShouldClose:self.window]; }
 - (void)focusSearch {
     if (_sidebarFilter.length) { _sidebarFilter=nil; _needsRefresh=YES; }
@@ -186,8 +186,22 @@
 }
 - (void)invalidate { ++_cacheEpoch; [_previewQueue cancelAllOperations]; [_pendingPreviews removeAllObjects]; [_previewCache removeAllObjects]; [self refresh]; }
 - (void)controlTextDidChange:(NSNotification *)notification {
-    if(notification.object!=_search) return; [_debounce invalidate]; __weak JNBrowser *weakSelf=self;
+    if(notification.object!=_search) return;
+    _openFirst=NO; [_debounce invalidate]; __weak JNBrowser *weakSelf=self;
     _debounce=[NSTimer scheduledTimerWithTimeInterval:0.15 repeats:NO block:^(NSTimer *timer) { (void)timer; [weakSelf refresh]; }];
+}
+- (void)openFirstResult {
+    _openFirst=NO;
+    if (!_calendarVisible && self.window.keyWindow && _search.currentEditor && _results.count)
+        [self.app openRecord:_records[_results.firstObject[@"id"]] activate:YES];
+}
+- (BOOL)control:(NSControl *)control textView:(NSTextView *)view doCommandBySelector:(SEL)command {
+    if (control!=_search || _calendarVisible || command!=@selector(insertNewline:) || view.hasMarkedText) return NO;
+    /* Return may arrive before the debounce timer or an in-flight text search. */
+    _openFirst=YES;
+    if (_debounce.valid) [self refresh];
+    else if (!_searching) [self openFirstResult];
+    return YES;
 }
 - (void)filterTag:(NSString *)tag { _modes.selectedSegment=1; _sidebarFilter=tag; [self showNotes]; [self refresh]; }
 - (void)sidebarMode:(id)sender { (void)sender; _sidebarFilter=nil; [self refresh]; }
@@ -260,7 +274,7 @@
         [candidates addObject:entry];
     }
     if(!query.requiresText) { _filtered=candidates; [self applyResults]; return; }
-    _status.stringValue=@"Searching…"; NSURL *directory=self.app.store.directory; __weak JNBrowser *weakSelf=self;
+    _searching=YES; _status.stringValue=@"Searching…"; NSURL *directory=self.app.store.directory; __weak JNBrowser *weakSelf=self;
     NSBlockOperation *operation=[NSBlockOperation new]; __weak NSBlockOperation *weakOperation=operation;
     [operation addExecutionBlock:^{
         NSMutableArray *hits=[NSMutableArray array]; NSUInteger unreadable=0;
@@ -275,12 +289,14 @@
     }]; [_queue addOperation:operation];
 }
 - (void)applyResults {
+    _searching=NO;
     NSMutableSet *selection=[NSMutableSet set]; for(NSIndexPath *index in _cards.selectionIndexPaths) if(index.item<(NSInteger)_results.count) [selection addObject:_results[index.item][@"id"]];
     _results=[_filtered mutableCopy]; NSMutableDictionary *indices=[NSMutableDictionary dictionaryWithCapacity:_results.count];
     [_results enumerateObjectsUsingBlock:^(NSDictionary *entry,NSUInteger i,BOOL *stop) { (void)stop; indices[entry[@"id"]]=@(i); }]; _recordIndices=indices;
     [self changeDateSource:nil]; [_cards reloadData]; NSMutableSet *paths=[NSMutableSet set];
     [_results enumerateObjectsUsingBlock:^(NSDictionary *entry,NSUInteger i,BOOL *stop) { (void)stop; if([selection containsObject:entry[@"id"]]) [paths addObject:[NSIndexPath indexPathForItem:i inSection:0]]; }]; _cards.selectionIndexPaths=paths;
     _status.stringValue=_results.count ? [NSString stringWithFormat:@"%lu %@",(unsigned long)_results.count,_results.count==1?@"note":@"notes"] : @"No matching notes"; [self layoutViews];
+    if (_openFirst) [self openFirstResult];
 }
 - (NSInteger)collectionView:(NSCollectionView *)view numberOfItemsInSection:(NSInteger)section { (void)view;(void)section;return (NSInteger)_results.count; }
 - (NSCollectionViewItem *)collectionView:(NSCollectionView *)view itemForRepresentedObjectAtIndexPath:(NSIndexPath *)path {
