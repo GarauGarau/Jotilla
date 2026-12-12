@@ -206,6 +206,15 @@ static void shortcut_checks(void) {
         SendMessageW(controller,WM_HOTKEY,HOTKEY_SEARCH,0);
         require(GetFocus()==GetDlgItem(browser,3) && IsWindowVisible(GetDlgItem(browser,2)) && note_count()==count,
                 "global search leaves the calendar and focuses the explorer without creating a note");
+        SetDlgItemTextW(browser,3,L"Alpha beta");
+        SendDlgItemMessageW(browser,3,WM_KEYDOWN,VK_RETURN,0);
+        SetDlgItemTextW(browser,3,L"no-such-result-1110");
+        pump(250);
+        require(GetFocus()==GetDlgItem(browser,3),"replacing a pending search cancels its open command");
+        SetDlgItemTextW(browser,3,L"Alpha beta");
+        SendDlgItemMessageW(browser,3,WM_KEYDOWN,VK_RETURN,0);
+        for (int i=0; i<100 && GetFocus()!=note->edit; ++i) pump(20);
+        require(GetFocus()==note->edit && note_count()==count,"Return before debounce opens only the current match");
     }
     archive_close(); require(delete_archived_note(note->id),"remove shortcut fixture");
     puts("PASS: Ctrl+E, Ctrl+Z/Y and keyboard note/selection sizing with no duplicate input.");

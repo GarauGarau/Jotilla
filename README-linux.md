@@ -1,192 +1,58 @@
-# Jotilla on Linux
+# Jotilla for Linux
 
-Jotilla is a lightweight, native sticky-notes application built with C17 and
-GTK3. It runs on both Wayland and X11 sessions and stores everything as plain
-files.
+The [Linux branch](https://github.com/GarauGarau/Jotilla/tree/linux) builds a native C17 and GTK 3 desktop app for X11 and Wayland. Thanks to [BravoRicDev](https://github.com/BravoRicDev) for the original port and tests in [PR #1](https://github.com/GarauGarau/Jotilla/pull/1).
 
-## Build prerequisites
+## Install or run the preview
 
-- A C17 compiler (gcc or clang)
-- CMake >= 3.20
-- Ninja (recommended)
-- GTK3 development headers
+Get the x86-64 [1.11.0 downloads and SHA-256 checksums](https://github.com/GarauGarau/Jotilla/releases/tag/v1.11.0). Both editions were built on Ubuntu 24.04 and use system GTK 3 libraries.
 
-Fedora:
+For the Debian package, run the following in your download directory. You can also use Ubuntu's software installer.
 
 ```sh
-sudo dnf install gcc gtk3-devel cmake ninja-build
+sudo apt install ./Jotilla-Setup-amd64.deb
+jotilla
 ```
 
-Debian/Ubuntu:
+For the portable edition, extract the archive to a writable folder.
 
 ```sh
-sudo apt install build-essential libgtk-3-dev cmake ninja-build
+tar -xzf Jotilla-portable-x86_64.tar.gz
+./Jotilla/jotilla
 ```
 
-## Build and run
+Keep `portable.flag` beside the executable. Jotilla then stores notes in the adjacent `notes` folder by default. Portable mode leaves login settings alone. Close Jotilla before switching editions.
+
+## Keyboard and desktop integration
+
+| Action | X11 shortcut | Desktop command |
+|---|---|---|
+| New note | Ctrl + Shift + F8 | `jotilla --new` |
+| Search all notes | Ctrl + Shift + F9 | `jotilla --search` |
+
+On X11 the shortcuts work while Jotilla is running. Ctrl + Alt + Numpad Add also creates a note. Where the desktop supports XEmbed, use the tray icon to recall the last note, double-click to browse or right-click for startup options.
+
+On native Wayland, assign the commands above to shortcuts in your desktop settings. For a portable copy, use the absolute path to the executable. Jotilla forwards these requests to the running instance through D-Bus. The compositor controls placement and always-on-top behavior. The X11 tray icon and global key grabs are unavailable on native Wayland.
+
+Inside a note use Ctrl + E for the explorer, Ctrl + Shift + F for search, Ctrl + T for tags and Ctrl + S to save. Type a query in search and press Enter to open the first match. Press F5 in the explorer to reload external changes.
+
+Use Shift + Enter on a first line starting with `#` for a title or after an isolated `*` for a checklist. Right-click text for palettes and the title bar for note settings, including scrollable text. Close a note with × to keep it in the archive.
+
+## Archive and calendar
+
+The installed edition defaults to `$XDG_DATA_HOME/jotilla/notes` (usually `~/.local/share/jotilla/notes`). The location preference lives in `$XDG_CONFIG_HOME/jotilla/archive.path` (usually `~/.config/jotilla/archive.path`). The explorer can open another archive or move the current one.
+
+Back up the entire archive, including UTF-8 TXT files, companion RTF files and UTF-16LE `notes.ini`. Close Jotilla before syncing across devices. Preserve modification times. The editor supports Jotilla formatting and may display imported rich text differently from Windows RichEdit or AppKit.
+
+Use the note's calendar button to assign a day. In the annual calendar, **Assigned** shows those dates. **Edited** uses the local day of the last text or title save, starting with the first save. Changing tags, formatting or assignment leaves the edited day unchanged.
+
+## Build and test on Ubuntu 24.04
 
 ```sh
-cmake -S . -B build -G Ninja
+sudo apt install build-essential pkg-config libgtk-3-dev libxtst-dev cmake ninja-build dpkg-dev xvfb xauth at-spi2-core dbus-x11 x11-xserver-utils
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
-./build/jotilla
+dbus-run-session -- xvfb-run -a ctest --test-dir build --output-on-failure --timeout 100
+cpack --config build/CPackConfig.cmake -B dist
 ```
 
-To install system-wide:
-
-```sh
-sudo cmake --install build --prefix /usr/local
-```
-
-## Data locations
-
-Jotilla follows the XDG Base Directory specification:
-
-- Notes archive: `$XDG_DATA_HOME/jotilla/notes`
-  (defaults to `~/.local/share/jotilla/notes`)
-- Machine-local configuration: `$XDG_CONFIG_HOME/jotilla/archive.path`
-  (defaults to `~/.config/jotilla/archive.path`)
-
-The archive folder is self-contained: UTF-8 `.txt` notes with optional `.rtf`
-companions and a Windows/macOS-compatible `notes.ini` (UTF-16LE with BOM,
-`width`/`height`, `1`/`0` flags, per-note `scroll`, `[app] scroll`/`last_note`,
-CRLF text). The same folder can be synced and
-opened by Jotilla on Windows, macOS and Linux; only the archive location
-preference stays local to each machine. A `.jotila.lock` file prevents
-concurrent writers.
-
-## Features
-
-- Sticky-note windows draggable by the title bar with edge/corner resizing,
-  double-click title rename, title promotion (first line, or Shift+Enter) and
-  checklist markers (`☐`/`☑`)
-- Rich-text formatting: bold, italic, underline, strikethrough and text colour
-- Undo/redo
-- Palette picker with 80+ palettes (3 built-in plus the 80 popular palettes)
-  and a favourite palette
-- Note sizes (Small, Medium, Large, Extra large, Square) and opacity control
-- Autosave (400 ms debounce), save-on-focus-loss, save-on-quit, plain-text
-  paste, and save failures keep the note open and retry
-- Per-note **Scrollable text** (bar menu, with an optional default for new
-  notes) for text taller than the note; scroll bars stay hidden and the wheel,
-  Page Up/Down and Ctrl+Home/End navigate. Bounded notes reject overflow with a
-  paste notice and keep existing text/formatting/selection
-- Archive tile view ordered newest first, with search-match highlighting,
-  Ctrl/Shift multi-select, delete, creation-date/tag trees, calendar filtering,
-  and open/move archive location
-- Annual calendar view with filtered day counts, Today, year navigation,
-  focus/Enter navigation and same-day note list
-- Tag normalisation (24 tags, 63 UTF-16 units), filtering and per-token
-  autocomplete with usage counts and assigned-tag exclusion
-- System tray and true global hotkey on X11 (see *Platform limitations*);
-  single-click recalls the last used note (or opens the archive), double-click
-  opens the archive, and the app stays in the tray when hosted
-- Optional autostart via an XDG autostart desktop entry
-- Portable mode (`portable.flag`) and single-instance behaviour
-  (`GApplication`/D-Bus)
-- Notes are always-on-top by default (X11 keep-above; compositor-controlled on Wayland)
-- File-based storage with no database and no bundled runtime
-
-## Using notes
-
-Each note is a borderless sticky note with a coloured title bar:
-
-- Calendar icon: assign a date to the note.
-- Title: taken from the first line of the note.
-- `—`: collapse the note to its title bar.
-- `×`: save and close.
-
-Right-click the note for the full menu: open notes archive, browse notes,
-opacity, edit title, note size, new-note palette, tags, assign day, fold,
-save now and export an RTF copy.
-
-Keyboard shortcuts: `Ctrl+N` new note, `Ctrl+S` save, `Ctrl+Z`/`Ctrl+Y`
-(also `Ctrl+Shift+Z`) undo/redo, `Ctrl+B/I/U` bold/italic/underline,
-`Ctrl+Shift+X` strikethrough, `Ctrl+A` select all, `Ctrl++`/`Ctrl+-` and the
-mouse wheel resize text, `Shift+Enter` promotes the title, `Enter` continues a
-checklist item, `Esc` saves and closes.
-
-## Always-on-top notes
-
-Always-on-top and sticky behaviour uses the X11/XWayland window manager
-protocols. On a native X11 session (and on XWayland) it works as expected.
-
-On GNOME Wayland the compositor does not let applications control stacking, so
-always-on-top may be ignored. In that case run Jotilla through XWayland:
-
-```sh
-GDK_BACKEND=x11 jotilla
-```
-
-KDE and wlroots-based compositors may honour keep-above depending on their
-window rules; Jotilla prints a warning when the request may be ignored.
-
-## Platform limitations
-
-Jotilla on Linux is built with GTK3 (3.24). Two desktop-integration features
-are only available under X11:
-
-- **System tray:** implemented with `GtkStatusIcon`, which depends on the X11
-  XEmbed system-tray protocol. There is no tray icon on native Wayland
-  sessions.
-- **Global hotkeys:** `Ctrl+Alt++` is grabbed through X11 key grabbing and is
-  unavailable on native Wayland.
-
-Workarounds on Wayland (for example GNOME):
-
-- Bind a desktop shortcut to launch Jotilla. A `Super+Alt+J` GNOME custom
-  shortcut is already configured; it starts Jotilla, or creates a new note if
-  it is already running (the Windows `Ctrl+Alt++` equivalent).
-- Or run Jotilla through XWayland, which restores both the tray icon and the
-  global hotkey:
-
-  ```sh
-  GDK_BACKEND=x11 jotilla
-  ```
-
-See *Always-on-top notes* above for the related Wayland stacking restriction.
-
-## Packaging
-
-- Desktop entry: `packaging/jotilla.desktop`
-- Icon: `packaging/jotilla.svg`
-- AppStream metadata: `packaging/org.jotilla.Jotilla.metainfo.xml`
-- Flatpak manifest: `packaging/flatpak/org.jotilla.Jotilla.yml`
-- AppImage builder: `packaging/appimage/build-appimage.sh`
-
-Build an AppImage:
-
-```sh
-./packaging/appimage/build-appimage.sh
-```
-
-Build the Flatpak:
-
-```sh
-flatpak-builder --user --install --force-clean build-flatpak \
-    packaging/flatpak/org.jotilla.Jotilla.yml
-```
-
-Validate metadata:
-
-```sh
-desktop-file-validate packaging/jotilla.desktop
-appstreamcli validate packaging/org.jotilla.Jotilla.metainfo.xml
-```
-
-## Testing
-
-Unit tests are registered with CTest:
-
-```sh
-cmake --build build
-ctest --test-dir build --output-on-failure
-```
-
-The end-to-end smoke test exercises the binary under a virtual X server:
-
-```sh
-xvfb-run -a ./tests/e2e_smoke.sh ./build/jotilla
-```
-
-It runs `--self-test` and `--smoke-test` with temporary archives and asserts
-that a first note is created.
+The [Linux workflow](https://github.com/GarauGarau/Jotilla/actions/workflows/linux.yml) also runs the test suite under AddressSanitizer and UndefinedBehaviorSanitizer, launches Jotilla under headless Weston, installs the Debian package and tests portable storage. See the [port notes](docs/linux-port-plan.md) for the source layout and remaining hardware checks.

@@ -796,54 +796,13 @@ static gboolean remove_note_files(Store *store, const char *id, GError **err)
 /* Individua la directory portatile tramite portable.flag. */
 static char *portable_base_dir(void)
 {
-    char *exe = g_file_read_link("/proc/self/exe", NULL);
-
-    if (exe) {
-        char *dir = g_path_get_dirname(exe);
-        char *flag = g_build_filename(dir, "portable.flag", NULL);
-        gboolean found = g_file_test(flag, G_FILE_TEST_EXISTS);
-        g_free(flag);
-        g_free(exe);
-        if (found)
-            return dir;
-        g_free(dir);
-    }
-
-    {
-        char *cwd = g_get_current_dir();
-        if (cwd) {
-            char *flag = g_build_filename(cwd, "portable.flag", NULL);
-            gboolean found = g_file_test(flag, G_FILE_TEST_EXISTS);
-            g_free(flag);
-            if (found)
-                return cwd;
-            g_free(cwd);
-        }
-    }
+    g_autofree char *exe = g_file_read_link("/proc/self/exe", NULL);
+    if (!exe) return NULL;
+    char *dir = g_path_get_dirname(exe);
+    g_autofree char *flag = g_build_filename(dir, "portable.flag", NULL);
+    if (g_file_test(flag, G_FILE_TEST_IS_REGULAR)) return dir;
+    g_free(dir);
     return NULL;
-}
-
-/* Percorso archivio predefinito. */
-char *store_default_archive_dir(void)
-{
-    char *base = portable_base_dir();
-
-    if (base) {
-        char *path = g_build_filename(base, "notes", NULL);
-        g_free(base);
-        return path;
-    }
-    return g_build_filename(g_get_user_data_dir(), "jotilla", "notes", NULL);
-}
-
-/* Percorso config predefinito. */
-char *store_default_config_dir(void)
-{
-    char *base = portable_base_dir();
-
-    if (base)
-        return base;
-    return g_build_filename(g_get_user_config_dir(), "jotilla", NULL);
 }
 
 /* Apre store e carica note da archivio. */
@@ -877,10 +836,10 @@ static Store *open_locked(const char *archive_dir, const char *config_dir,
     }
     store->lock_fd = -1;
     store->session_palette = -1;
-    store->config_dir = config_dir ? g_strdup(config_dir) : store_default_config_dir();
-    char *portable = portable_base_dir();
+    g_autofree char *portable = portable_base_dir();
     store->portable = portable != NULL;
-    g_free(portable);
+    store->config_dir = config_dir ? g_strdup(config_dir) : portable ? g_strdup(portable) :
+                        g_build_filename(g_get_user_config_dir(), "jotilla", NULL);
     store->archive_path_file = g_build_filename(store->config_dir, "archive.path", NULL);
     store->notes = g_ptr_array_new_with_free_func(note_free);
 
@@ -914,7 +873,8 @@ static Store *open_locked(const char *archive_dir, const char *config_dir,
         }
         store->archive_dir = g_strdup(configured);
     } else {
-        store->archive_dir = store_default_archive_dir();
+        store->archive_dir = portable ? g_build_filename(portable, "notes", NULL) :
+                             g_build_filename(g_get_user_data_dir(), "jotilla", "notes", NULL);
     }
     g_free(configured);
 

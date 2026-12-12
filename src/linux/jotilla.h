@@ -61,7 +61,5 @@ gboolean store_set_archive_path(Store *store, const char *path);
 gboolean store_set_tags(Store *store, Note *note, const char *raw);
 void store_set_date(Store *store, Note *note, guint32 date);
 const char *store_archive_dir(Store *store);
-char *store_default_archive_dir(void);
-char *store_default_config_dir(void);
 
 #endif

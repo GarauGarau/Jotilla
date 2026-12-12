@@ -22,6 +22,7 @@
 #include "colors.h"
 #include "tags.h"
 #include "location.h"
+#include "metadata.h"
 #include "palette_picker.h"
 #include "calendar.h"
 
@@ -1969,7 +1970,7 @@ static Note *new_note_at(const POINT *origin) {
 
 static Note *new_note(void) { return new_note_at(NULL); }
 
-static BOOL restore_notes(void) {
+static BOOL restore_notes(BOOL *has_saved_notes) {
     WIN32_FIND_DATAW found;
     HANDLE search;
     wchar_t pattern[PATH_CAP];
@@ -1981,8 +1982,9 @@ static BOOL restore_notes(void) {
     do {
         wchar_t id[80];
         size_t length = wcslen(found.cFileName);
-        if (wcsncmp(found.cFileName, L"note-", 5) && wcsncmp(found.cFileName, L"nota-", 5)) continue;
-        if ((found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || length < 5 || length - 4 >= 80) continue;
+        if ((found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || length < 5 ||
+            !metadata_note_id(found.cFileName, length-4)) continue;
+        if (has_saved_notes && (found.nFileSizeHigh || found.nFileSizeLow)) *has_saved_notes = TRUE;
         wcsncpy_s(id, 80, found.cFileName, length - 4);
         if (setting(id, L"open", TRUE) && !open_note(id, 0, TRUE)) ok = FALSE;
     } while (FindNextFileW(search, &found));
@@ -2118,7 +2120,7 @@ static void recall_note(void) {
 static void load_preferences(void) {
     GetPrivateProfileStringW(L"app", L"last_note", L"", last_note, 80, state_path);
     /* Never let an externally edited ID escape the selected archive. */
-    if ((wcsncmp(last_note, L"note-", 5) && wcsncmp(last_note, L"nota-", 5)) ||
+    if (!metadata_note_id(last_note, wcslen(last_note)) ||
         wcsspn(last_note, L"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_") != wcslen(last_note))
         last_note[0] = 0;
     wcscpy_s(saved_last_note, 80, last_note);
@@ -2147,7 +2149,7 @@ static BOOL switch_archive(const wchar_t *target, BOOL move, BOOL *copies_left) 
     wcscpy_s(directory, PATH_CAP, selected);
     swprintf_s(state_path, PATH_CAP, L"%s\\notes.ini", directory);
     load_preferences();
-    if (!restore_notes()) report_error(controller, L"Some notes could not be opened. Their original files are still in the selected archive.");
+    if (!restore_notes(NULL)) report_error(controller, L"Some notes could not be opened. Their original files are still in the selected archive.");
     return TRUE;
 }
 
@@ -2304,7 +2306,7 @@ int WINAPI wWinMain(_In_ HINSTANCE app, _In_opt_ HINSTANCE previous, _In_ PWSTR 
     MSG message;
     int result;
     BOOL startup = !_wcsicmp(command, L"--startup");
-    BOOL create_key, search_key;
+    BOOL create_key, search_key, has_saved_notes = FALSE;
     (void)previous; (void)show;
     instance = app;
     /* Share the established lock so an older release cannot edit concurrently. */
@@ -2356,10 +2358,13 @@ int WINAPI wWinMain(_In_ HINSTANCE app, _In_opt_ HINSTANCE previous, _In_ PWSTR 
     taskbar_created = RegisterWindowMessageW(L"TaskbarCreated");
     tray(TRUE);
     startup_restore = startup;
-    if (!restore_notes())
+    if (!restore_notes(&has_saved_notes))
         report_error(NULL, L"Some notes could not be opened. Their original TXT files are still in the archive.");
     startup_restore = FALSE;
-    if (!startup && !notes && !new_note()) report_error(NULL, L"The first note could not be created.");
+    if (!startup && !notes) {
+        if (has_saved_notes) recall_note();
+        else if (!new_note()) report_error(NULL, L"The first note could not be created.");
+    }
     while ((result = GetMessageW(&message, NULL, 0, 0)) > 0) {
         TranslateMessage(&message); DispatchMessageW(&message);
     }

@@ -215,6 +215,10 @@ int main(void) {
     SendMessageW(control,WM_APP+1,1,WM_LBUTTONUP);
     SendMessageW(control,WM_TIMER,2,0);
     require(note_windows(windows)==1,"tray reopens last archived note in the running release");
+    SendMessageW(windows[0],WM_CLOSE,0,0);
+    stop(); start(FALSE);
+    require(note_windows(windows)==1 && SendDlgItemMessageW(windows[0],10,WM_GETTEXT,CAP,(LPARAM)value) &&
+            !wcscmp(value,L"Restored after startup"),"manual relaunch recalls saved content instead of creating an empty note");
     stop();
     scrolling_restart_checks();
     path(pattern,L"notes\\*");

@@ -80,7 +80,7 @@ static void session_checks(void) {
     require(metadata_writes==writes,"multiple top-level shutdown callbacks do not repeat metadata writes or flushes");
     while (notes) destroy_note(notes);
     startup_restore=TRUE;
-    require(restore_notes(),"restore the saved session");
+    require(restore_notes(NULL),"restore the saved session");
     startup_restore=FALSE;
     first=find_note(first_id); second=find_note(second_id);
     require(first && second && !find_note(closed_id) && note_count()==2,"restart restores only the two open notes");

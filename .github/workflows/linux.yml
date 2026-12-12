@@ -23,6 +23,22 @@ jobs:
           cmake --build build
       - name: Run core, RTF, X11 window and interactive tests
         run: dbus-run-session -- xvfb-run -a ctest --test-dir build --output-on-failure --timeout 100
+      - name: Check desktop shortcuts against a running instance
+        run: |
+          dbus-run-session -- xvfb-run -a bash -eu <<'EOF'
+          export XDG_CONFIG_HOME="$(mktemp -d)" XDG_DATA_HOME="$(mktemp -d)"
+          build/jotilla --new &
+          app=$!
+          trap 'kill "$app" || true' EXIT
+          for n in {1..50}; do build/xui find Untitled | grep -q Untitled && break; sleep .1; done
+          build/xui find Untitled | grep -q Untitled
+          timeout 8 build/jotilla --search
+          for n in {1..50}; do build/xui find Archive | grep -q Archive && break; sleep .1; done
+          build/xui find Archive | grep -q Archive
+          timeout 8 build/jotilla --new
+          for n in {1..50}; do test "$(build/xui find Untitled | wc -l)" = 2 && break; sleep .1; done
+          test "$(build/xui find Untitled | wc -l)" = 2
+          EOF
       - name: Check memory safety and undefined behavior
         env:
           ASAN_OPTIONS: detect_leaks=0

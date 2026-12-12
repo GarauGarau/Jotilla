@@ -540,7 +540,7 @@ static void on_tray_startup_toggled(GtkCheckMenuItem *item, gpointer data)
     AppCtx *ctx = data;
     gboolean enabled = gtk_check_menu_item_get_active(item);
 
-    if (!platform_autostart_set(enabled)) {
+    if (ctx->store->portable || !platform_autostart_set(enabled)) {
         g_warning("Could not %s the autostart entry.",
                   enabled ? "create" : "remove");
         g_signal_handlers_block_by_func(item,
@@ -561,7 +561,7 @@ static void update_tray_startup_item(AppCtx *ctx)
     if (ctx->tray_startup_item == NULL)
         return;
 
-    enabled = platform_autostart_enabled();
+    enabled = !ctx->store->portable && platform_autostart_enabled();
     g_signal_handlers_block_by_func(ctx->tray_startup_item,
                                     G_CALLBACK(on_tray_startup_toggled), ctx);
     gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(ctx->tray_startup_item),
@@ -615,8 +615,8 @@ static void setup_tray(AppCtx *ctx)
                           gtk_separator_menu_item_new());
 
     ctx->tray_startup_item = gtk_check_menu_item_new_with_label("Start at login");
-    gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(ctx->tray_startup_item),
-                                   platform_autostart_enabled());
+    gtk_widget_set_sensitive(ctx->tray_startup_item, !ctx->store->portable);
+    update_tray_startup_item(ctx);
     g_signal_connect(ctx->tray_startup_item, "toggled",
                      G_CALLBACK(on_tray_startup_toggled), ctx);
     gtk_menu_shell_append(GTK_MENU_SHELL(ctx->tray_menu),
@@ -827,11 +827,12 @@ int main(int argc, char **argv)
     g_object_unref(find);
 
     if (!g_application_register(gapp, NULL, &err)) {
+        g_printerr("Cannot register Jotilla: %s\n", err->message);
         g_clear_error(&err);
         g_object_unref(gapp);
         g_free(archive_dir);
         g_free(config_dir);
-        return 0;
+        return 1;
     }
 
     if (g_application_get_is_remote(gapp)) {

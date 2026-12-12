@@ -73,10 +73,13 @@ typedef struct Archive {
     POINT note_scroll;
     BOOL calendar_view, calendar_dirty, show_edits;
     BOOL rebuilding, refresh_pending, searching, tags_view, tags_dirty, tags_pending;
+    BOOL waiting_for_input;
+    UINT pending_key;
 } Archive;
 
 static HWND archive_window;
 static void schedule_search(Archive *archive);
+static void start_search(Archive *archive);
 static BOOL refresh_archive(Archive *archive, BOOL reload);
 static void open_archive_item(Archive *archive, int index);
 static BOOL refresh_tags(Archive *archive);
@@ -159,8 +162,8 @@ static BOOL calendar_load(Archive *archive) {
     for (i=0;i<archive->count;++i) archive->entries[i].scheduled=0;
     cursor.next=text;
     while (metadata_next(&cursor,&key,&value)) {
-        if (cursor.section && !_wcsicmp(key,L"calendar_date") && wcslen(cursor.section)<80 &&
-            (!wcsncmp(cursor.section,L"note-",5) || !wcsncmp(cursor.section,L"nota-",5))) {
+        if (cursor.section && !_wcsicmp(key,L"calendar_date") &&
+            metadata_note_id(cursor.section,wcslen(cursor.section))) {
             ArchiveEntry *entry=find_entry(archive,cursor.section);
             if (entry) entry->scheduled=date_parse(value);
         }
@@ -270,8 +273,7 @@ static BOOL scan_archive(Archive *archive, ArchiveEntry **result, int *total) {
         FILETIME local;
         ArchiveEntry *entry;
         if ((found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || (!found.nFileSizeHigh && !found.nFileSizeLow) ||
-            length < 6 || length - 4 >= 80 ||
-            (wcsncmp(found.cFileName, L"note-", 5) && wcsncmp(found.cFileName, L"nota-", 5))) continue;
+            length < 6 || !metadata_note_id(found.cFileName, length-4)) continue;
         if (count == capacity) {
             int next_capacity;
             ArchiveEntry *next;
@@ -847,9 +849,12 @@ static void schedule_search(Archive *archive) {
     archive->visible = archive->searching ? 0 : archive->range;
     ListView_SetItemCountEx(archive->list, archive->visible, LVSICF_NOSCROLL);
     InvalidateRect(archive->list, NULL, TRUE);
-    if (archive->searching) SetTimer(archive->window, SEARCH_TIMER, 150, NULL);
+    archive->pending_key = 0;
+    archive->waiting_for_input = archive->searching;
     search_status(archive);
     calendar_update(archive);
+    if (archive->waiting_for_input && !SetTimer(archive->window, SEARCH_TIMER, 150, NULL))
+        start_search(archive);
 }
 
 static void start_search(Archive *archive) {
@@ -857,6 +862,8 @@ static void start_search(Archive *archive) {
     wchar_t query[SEARCH_CAP];
     int i;
     BOOL ok = FALSE;
+    if (!archive->waiting_for_input) return;
+    archive->waiting_for_input = FALSE;
     KillTimer(archive->window, SEARCH_TIMER);
     GetWindowTextW(archive->search, query, SEARCH_CAP);
     if (!archive->worker) archive->worker = search_create(archive->window, ARCHIVE_SEARCH_DONE);
@@ -871,6 +878,17 @@ static void start_search(Archive *archive) {
     }
     free(items);
     if (!ok) { archive->searching = FALSE; SetWindowTextW(archive->window, L"Notes archive - Search could not start. Press F5 to retry."); }
+}
+
+static void accept_first_result(Archive *archive) {
+    UINT key = archive->pending_key;
+    archive->pending_key = 0;
+    if (!key || !archive->visible || archive->calendar_view || GetFocus() != archive->search) return;
+    if (key == VK_RETURN) open_archive_item(archive, 0);
+    else {
+        SetFocus(archive->list);
+        ListView_SetItemState(archive->list, 0, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+    }
 }
 
 static void finish_search(Archive *archive) {
@@ -924,6 +942,7 @@ static void finish_search(Archive *archive) {
     ListView_Arrange(archive->list, LVA_DEFAULT); InvalidateRect(archive->list, NULL, TRUE);
     search_status(archive);
     calendar_update(archive);
+    accept_first_result(archive);
 }
 
 static void recheck_note(Archive *archive, int index) {
@@ -946,6 +965,7 @@ static LRESULT CALLBACK archive_input_proc(HWND window, UINT message, WPARAM wpa
                                           UINT_PTR subclass, DWORD_PTR data) {
     Archive *archive = (Archive *)data;
     (void)subclass;
+    if (window == archive->search && message == WM_KILLFOCUS) archive->pending_key = 0;
     if (message == WM_KEYDOWN) {
         if (wparam == 'F' && GetKeyState(VK_CONTROL) < 0 && GetKeyState(VK_MENU) >= 0) {
             SetFocus(archive->search); SendMessageW(archive->search, EM_SETSEL, 0, -1); return 0;
@@ -960,13 +980,10 @@ static LRESULT CALLBACK archive_input_proc(HWND window, UINT message, WPARAM wpa
         }
         if (window == archive->search && (wparam == VK_RETURN || wparam == VK_DOWN)) {
             if (archive->calendar_view) { SetFocus(archive->calendar); return 0; }
-            if (archive->visible) {
-                if (wparam == VK_RETURN) open_archive_item(archive, 0);
-                else {
-                    SetFocus(archive->list);
-                    ListView_SetItemState(archive->list, 0, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
-                }
-            }
+            /* A fast Return starts the queued query now. Never open a stale hit. */
+            archive->pending_key = (UINT)wparam;
+            if (!archive->searching) accept_first_result(archive);
+            else if (archive->waiting_for_input) start_search(archive);
             return 0;
         }
         if (wparam == VK_TAB) {

@@ -2716,7 +2716,9 @@ GtkWidget *archive_window_new(Store *store) {
     g_object_set_data_full(G_OBJECT(window), ARCHIVE_STATE_KEY, aw,
                            archive_state_free);
 
-    g_signal_connect(aw->search, "search-changed",
+    /* GtkSearchEntry's search-changed is delayed. Use our single timer so
+       Return always sees the latest edit, including the last character. */
+    g_signal_connect(aw->search, "changed",
                      G_CALLBACK(on_search_changed), aw);
     g_signal_connect(aw->search, "key-press-event",
                      G_CALLBACK(on_search_key_press), aw);
