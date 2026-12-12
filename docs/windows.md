@@ -33,6 +33,11 @@ uses the local day of the last TXT write, initially the first save. Changing
 tags, the assigned day, formatting or window position leaves this day intact.
 F5 reloads external changes. Copying an archive with a tool that resets file
 timestamps will also change the days shown in Edited.
+
+When all saved notes are closed, launching the app manually recalls the last
+note or opens the explorer. An empty archive still starts with a blank note.
+Launching Jotilla again while it is running creates a new note.
+
 Single-click the tray to recall the last used note, including a closed note in the archive.
 If it was deleted or no recent note is available, the explorer opens without creating a note.
 The recent-note identity is saved with the session for each archive.

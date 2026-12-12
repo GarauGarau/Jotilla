@@ -159,8 +159,8 @@ static BOOL calendar_load(Archive *archive) {
     for (i=0;i<archive->count;++i) archive->entries[i].scheduled=0;
     cursor.next=text;
     while (metadata_next(&cursor,&key,&value)) {
-        if (cursor.section && !_wcsicmp(key,L"calendar_date") && wcslen(cursor.section)<80 &&
-            (!wcsncmp(cursor.section,L"note-",5) || !wcsncmp(cursor.section,L"nota-",5))) {
+        if (cursor.section && !_wcsicmp(key,L"calendar_date") &&
+            metadata_note_id(cursor.section,wcslen(cursor.section))) {
             ArchiveEntry *entry=find_entry(archive,cursor.section);
             if (entry) entry->scheduled=date_parse(value);
         }
@@ -270,8 +270,7 @@ static BOOL scan_archive(Archive *archive, ArchiveEntry **result, int *total) {
         FILETIME local;
         ArchiveEntry *entry;
         if ((found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || (!found.nFileSizeHigh && !found.nFileSizeLow) ||
-            length < 6 || length - 4 >= 80 ||
-            (wcsncmp(found.cFileName, L"note-", 5) && wcsncmp(found.cFileName, L"nota-", 5))) continue;
+            length < 6 || !metadata_note_id(found.cFileName, length-4)) continue;
         if (count == capacity) {
             int next_capacity;
             ArchiveEntry *next;

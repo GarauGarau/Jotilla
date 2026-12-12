@@ -2019,7 +2019,7 @@ int main(int argc, char **argv) {
 
     require(save_all(), "save before application exit");
     while (notes) destroy_note(notes);
-    require(restore_notes(), "restore notes after restart");
+    require(restore_notes(NULL), "restore notes after restart");
     first = notes;
     require(note_count() == 1 && !wcscmp(first->id, id), "restart restores only notes left open");
     GetWindowTextW(first->edit, text, 256);
