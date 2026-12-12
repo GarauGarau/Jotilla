@@ -232,10 +232,14 @@ fi
 # Exercise the registered X11 shortcuts, using a note as the initial focus.
 if line="$(wait_find 'hello ui test' 2)"; then
     read -r _ WIN X Y W H TITLE <<<"$line"
-    "$XUI" ctrlkey "$WIN" F9 1
+    "$XUI" space "$WIN" double
     if line="$(wait_find 'Archive' 5)"; then
         read -r _ AWIN AX AY AW AH ATITLE <<<"$line"
-        pass "global search opened the archive"
+        sleep .4
+        if "$XUI" find Untitled | grep -q Untitled; then
+            fail "double Space also created a blank note"
+        fi
+        pass "double Space opened the archive without a blank note"
         "$XUI" click "$AWIN" $((AX + AW - 16)) $((AY + 20))
         wait_find_gone 'Archive' 3 || fail "could not close global search"
     else
@@ -248,17 +252,20 @@ if line="$(wait_find 'hello ui test' 2)"; then
     read -r _ WIN X Y W H TITLE <<<"${line}"
     "${XUI}" click "${WIN}" $((X + W / 2)) $((Y + H / 2))
     sleep 1.0
-    "${XUI}" ctrlkey "${WIN}" F8 1
+    "$XUI" space "$WIN" hold
 else
-    fail "could not focus note window for Ctrl+Shift+F8"
+    fail "could not focus note window for Ctrl+Shift+Space"
 fi
 
 if line="$(wait_find 'Untitled' 5)"; then
     read -r _ NWIN NX NY NW NH NTITLE <<<"${line}"
     sleep 1.0
     count="$(note_txt_count)"
-    if [ "${count}" -eq 1 ]; then
-        pass "Ctrl+Shift+F8 created a second window without persisting an empty note"
+    if "$XUI" find Archive | grep -q Archive; then
+        fail "holding Space must not invoke search"
+    fi
+    if [ "$count" -eq 1 ] && [ "$("$XUI" find Untitled | wc -l)" -eq 1 ]; then
+        pass "holding Ctrl+Shift+Space created exactly one unsaved note"
     else
         fail "unexpected file count after opening a blank note (${count})"
     fi
@@ -289,7 +296,7 @@ if line="$(wait_find 'Untitled' 5)"; then
         fail "extra new-note window did not close"
     fi
 else
-    fail "Ctrl+Shift+F8 did not open a new note window within 5s"
+    fail "Ctrl+Shift+Space did not open a new note window within 5s"
 fi
 
 # ----------------------------------------------------------- close

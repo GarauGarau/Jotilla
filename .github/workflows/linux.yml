@@ -27,14 +27,18 @@ jobs:
         run: |
           dbus-run-session -- xvfb-run -a bash -eu <<'EOF'
           export XDG_CONFIG_HOME="$(mktemp -d)" XDG_DATA_HOME="$(mktemp -d)"
-          build/jotilla --new &
+          build/jotilla --shortcut &
           app=$!
           trap 'kill "$app" || true' EXIT
           for n in {1..50}; do build/xui find Untitled | grep -q Untitled && break; sleep .1; done
           build/xui find Untitled | grep -q Untitled
-          timeout 8 build/jotilla --search
+          timeout 8 build/jotilla --shortcut
+          timeout 8 build/jotilla --shortcut
           for n in {1..50}; do build/xui find Archive | grep -q Archive && break; sleep .1; done
           build/xui find Archive | grep -q Archive
+          sleep .4
+          test "$(build/xui find Untitled | wc -l)" = 1
+          timeout 8 build/jotilla --search
           timeout 8 build/jotilla --new
           for n in {1..50}; do test "$(build/xui find Untitled | wc -l)" = 2 && break; sleep .1; done
           test "$(build/xui find Untitled | wc -l)" = 2

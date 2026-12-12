@@ -6,19 +6,28 @@ static BOOL CALLBACK cursor_monitor_checks(HMONITOR display, HDC dc, LPRECT boun
     (void)dc; (void)bounds;
     require(GetMonitorInfoW(display,&monitor),"read monitor work area");
     ++*(int *)data;
-    for (key=HOTKEY_NEW;key<=HOTKEY_NUMPAD;++key) {
+    for (key=HOTKEY_SPACE;key<=HOTKEY_NUMPAD;++key) {
         Note *previous=notes;
+        POINT origin;
         test_cursor.x=monitor.rcWork.left+40+key*10;
         test_cursor.y=monitor.rcWork.top+50+key*10;
+        origin=test_cursor;
         SendMessageW(controller,WM_HOTKEY,(WPARAM)key,0);
+        if (key==HOTKEY_SPACE) {
+            require(notes==previous,"first Space waits for a possible second tap");
+            SendMessageW(controller,WM_TIMER,SHORTCUT_TIMER,0);
+            require(notes==previous,"an old timer cannot finish a fresh tap early");
+            test_cursor.x+=50;
+            pump(DOUBLE_SPACE_MS+100);
+        }
         require(notes && notes!=previous,"each creation hotkey creates a note");
         GetWindowRect(notes->window,&rect);
-        require(rect.left==test_cursor.x && rect.top==test_cursor.y,
+        require(rect.left==origin.x && rect.top==origin.y,
                 "hotkey uses the exact cursor screen coordinates on each monitor");
         destroy_note(notes);
     }
     test_cursor.x=monitor.rcWork.right-1; test_cursor.y=monitor.rcWork.bottom-1;
-    SendMessageW(controller,WM_HOTKEY,1,0);
+    SendMessageW(controller,WM_HOTKEY,HOTKEY_NUMPAD,0);
     require(notes!=NULL,"create a note at the screen edge");
     GetWindowRect(notes->window,&rect);
     require(rect.left==test_cursor.x && rect.top==test_cursor.y,"even an edge hotkey retains the exact pointer origin");
@@ -36,6 +45,12 @@ static void session_checks(void) {
     int monitors=0, sequence, width, height;
     fake_cursor=TRUE;
     require(EnumDisplayMonitors(NULL,NULL,cursor_monitor_checks,(LPARAM)&monitors) && monitors>0,"exercise every attached monitor");
+    SendMessageW(controller,WM_HOTKEY,HOTKEY_SPACE,0);
+    Sleep(DOUBLE_SPACE_MS+50); /* Keep the due timer queued behind a late press. */
+    SendMessageW(controller,WM_HOTKEY,HOTKEY_SPACE,0);
+    pump(DOUBLE_SPACE_MS+100);
+    require(note_count()==2,"two taps outside the interval create two notes even if the UI was busy");
+    destroy_note(notes); destroy_note(notes);
     first=new_note(); require(first!=NULL,"create default-position fixture");
     GetWindowRect(first->window,&default_rect);
     sequence=(next_color+COLOR_COUNT-1)%COLOR_COUNT;

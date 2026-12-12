@@ -497,6 +497,31 @@ static int cmd_ctrlkey(int argc, char **argv)
     return send_symbol(symbol, argc == 5 && atoi(argv[4]), 1) == 0 ? 0 : 1;
 }
 
+/* Keep both modifiers down across the two physical Space presses. */
+static int cmd_space(int argc, char **argv)
+{
+    Window win;
+    if (argc != 4 || parse_window(argv[2], &win) != 0) return 2;
+    int twice = !strcmp(argv[3], "double");
+    if (!twice && strcmp(argv[3], "hold")) return 2;
+    KeyCode space = XKeysymToKeycode(display, XK_space);
+    KeyCode ctrl = XKeysymToKeycode(display, XK_Control_L);
+    KeyCode shift = XKeysymToKeycode(display, XK_Shift_L);
+    focus_window(win);
+    XTestFakeKeyEvent(display, ctrl, True, 0);
+    XTestFakeKeyEvent(display, shift, True, 0);
+    XTestFakeKeyEvent(display, space, True, 0);
+    XTestFakeKeyEvent(display, space, False, twice ? 30 : 1050);
+    if (twice) {
+        XTestFakeKeyEvent(display, space, True, 60);
+        XTestFakeKeyEvent(display, space, False, 30);
+    }
+    XTestFakeKeyEvent(display, shift, False, 0);
+    XTestFakeKeyEvent(display, ctrl, False, 0);
+    XSync(display, False);
+    return 0;
+}
+
 static void usage(void)
 {
     fprintf(stderr,
@@ -505,6 +530,7 @@ static void usage(void)
             "       xui rclick <winid> <x> <y>\n"
             "       xui type <winid> <text>\n"
             "       xui key <winid> <keysymname> [shift]\n"
+            "       xui space <winid> double|hold\n"
             "       xui ctrlkey <winid> <keysymname>\n");
 }
 
@@ -542,6 +568,8 @@ int main(int argc, char **argv)
         rc = cmd_key(argc, argv);
     else if (strcmp(argv[1], "ctrlkey") == 0)
         rc = cmd_ctrlkey(argc, argv);
+    else if (strcmp(argv[1], "space") == 0)
+        rc = cmd_space(argc, argv);
     else if (strcmp(argv[1], "keyglobal") == 0)
         rc = cmd_keyglobal(argc, argv);
     else if (strcmp(argv[1], "wheel") == 0)

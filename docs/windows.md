@@ -21,11 +21,13 @@ replaces the old program and shortcuts, and adopts the existing archive in place
 Existing notes are not moved or renamed. Portable users can replace the old EXE
 with `Jotilla.exe` while keeping `portable.flag`, `archive.path` and the archive.
 
-**Ctrl + Shift + F8** places the new note's top-left corner at the pointer.
+Hold **Ctrl + Shift** and tap **Space** once for a note at the pointer.
+Tap **Space** twice within 300 ms while holding both modifiers to search all
+notes from any app. The second tap cancels note creation. Holding Space down
+counts as one press. These shortcuts replace Ctrl + Shift + F8 and F9.
 **Ctrl + Alt + Numpad Add** also works. The normal plus key stays free for
 AltGr characters, including brackets and braces on Italian keyboards.
-**Ctrl + Shift + F9** searches all notes from any app. Start typing and press
-Enter to open the first result. Both commands are on the tray menu.
+Start typing and press Enter to open the first result. Both commands are on the tray menu.
 Creating a note from the tray keeps the usual staggered position.
 
 The calendar switches between **Assigned** and **Edited**. The second view

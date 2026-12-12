@@ -1945,11 +1945,13 @@ int main(int argc, char **argv) {
     tray_checks();
     first = new_note();
     require(first != NULL, "create first note");
-    require(RegisterHotKey(controller, HOTKEY_NEW, HOTKEY_MODS, VK_F8) ||
+    require(RegisterHotKey(controller, HOTKEY_SPACE, HOTKEY_MODS, VK_SPACE) ||
             (GetLastError() == ERROR_HOTKEY_ALREADY_REGISTERED &&
-             RegisterHotKey(controller, HOTKEY_NEW, HOTKEY_MODS, VK_F24)),
+             RegisterHotKey(controller, HOTKEY_SPACE, HOTKEY_MODS, VK_F24)),
             "register creation hotkey without interrupting a running app");
-    SendMessageW(controller, WM_HOTKEY, 1, 0);
+    SendMessageW(controller, WM_HOTKEY, HOTKEY_SPACE, 0);
+    require(note_count()==1, "Space does not allocate a speculative note");
+    pump(DOUBLE_SPACE_MS+100);
     second = notes;
     require(note_count() == 2 && second != first && second->color != first->color,
             "hotkey creates independent note with next color");

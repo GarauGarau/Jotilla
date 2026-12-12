@@ -15,7 +15,7 @@ gboolean platform_is_wayland(void);
 /* Callback invocata quando viene premuto l'hotkey globale. */
 typedef void (*PlatformHotkeyFunc)(gpointer data);
 
-void platform_hotkey_install(PlatformHotkeyFunc create, PlatformHotkeyFunc search, gpointer data);
+void platform_hotkey_install(PlatformHotkeyFunc space, PlatformHotkeyFunc keypad, gpointer data);
 /* Rimuove l'hotkey globale installato. */
 void platform_hotkey_uninstall(void);
 

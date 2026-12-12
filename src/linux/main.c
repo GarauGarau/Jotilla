@@ -11,6 +11,13 @@
 #include "archive_window.h"
 #include "platform.h"
 
+enum { DOUBLE_SPACE_MS = 300 };
+
+typedef struct {
+    gint x, y;
+    gboolean valid;
+} NoteOrigin;
+
 typedef struct {
     Store *store;
     GtkWidget *archive;
@@ -20,6 +27,9 @@ typedef struct {
     GtkWidget *tray_menu;
     GtkWidget *tray_startup_item;
     guint tray_click_timer;
+    guint space_timer;
+    gint64 space_time;
+    NoteOrigin space_origin;
     int tray_clicks;
     char *last_note;
     gboolean last_note_dirty;
@@ -142,34 +152,38 @@ static void on_new_note(gpointer data)
         open_note(ctx, note);
 }
 
-/* Nuova nota dall'hotkey globale: usa il puntatore quando disponibile. */
-static void on_hotkey_new_note(gpointer data)
+static NoteOrigin pointer_origin(void)
 {
-    AppCtx *ctx = data;
-    Note *note;
-    gint x, y;
-    gboolean positioned = FALSE;
-
-    if (ctx == NULL || ctx->store == NULL)
-        return;
+    NoteOrigin origin = {0};
     if (!platform_is_wayland()) {
         GdkDisplay *display = gdk_display_get_default();
         GdkSeat *seat = display ? gdk_display_get_default_seat(display) : NULL;
         GdkDevice *pointer = seat ? gdk_seat_get_pointer(seat) : NULL;
 
         if (pointer != NULL) {
-            gdk_device_get_position(pointer, NULL, &x, &y);
-            positioned = TRUE;
+            gdk_device_get_position(pointer, NULL, &origin.x, &origin.y);
+            origin.valid = TRUE;
         }
     }
-    note = store_new(ctx->store, "");
+    return origin;
+}
+
+static void create_at(AppCtx *ctx, NoteOrigin origin)
+{
+    if (!ctx->store) return;
+    Note *note = store_new(ctx->store, "");
     if (note == NULL)
         return;
-    if (positioned) {
-        note->x = x;
-        note->y = y;
+    if (origin.valid) {
+        note->x = origin.x;
+        note->y = origin.y;
     }
     open_note(ctx, note);
+}
+
+static void on_hotkey_new_note(gpointer data)
+{
+    create_at(data, pointer_origin());
 }
 
 /* Chiude una finestra nota prima che l'archivio ne elimini i file. */
@@ -261,11 +275,37 @@ static void on_search_notes(gpointer data)
     archive_window_focus_search(ctx->archive);
 }
 
-static void activate_search(GSimpleAction *action, GVariant *parameter, gpointer data)
+static gboolean finish_space(gpointer data)
 {
-    (void)action;
+    AppCtx *ctx = data;
+    ctx->space_timer = 0;
+    create_at(ctx, ctx->space_origin);
+    return G_SOURCE_REMOVE;
+}
+
+/* Keyboard grabs and desktop commands share one pending tap per instance. */
+static void on_space(gpointer data)
+{
+    AppCtx *ctx = data;
+    gint64 now = g_get_monotonic_time();
+    if (ctx->space_timer) {
+        g_clear_handle_id(&ctx->space_timer, g_source_remove);
+        if (now - ctx->space_time <= DOUBLE_SPACE_MS * 1000) {
+            on_search_notes(ctx);
+            return;
+        }
+        create_at(ctx, ctx->space_origin);
+    }
+    ctx->space_time = now;
+    ctx->space_origin = pointer_origin();
+    ctx->space_timer = g_timeout_add(DOUBLE_SPACE_MS, finish_space, ctx);
+}
+
+static void activate_desktop(GSimpleAction *action, GVariant *parameter, gpointer data)
+{
     (void)parameter;
-    on_search_notes(data);
+    if (g_str_equal(g_action_get_name(G_ACTION(action)), "shortcut")) on_space(data);
+    else on_search_notes(data);
 }
 
 /* Richiama l'ultima nota usata; se manca apre l'archivio. */
@@ -307,7 +347,7 @@ static gboolean maybe_quit_idle(gpointer data)
 
     if (ctx->window_count <= 0) {
         /* Come Windows/macOS resta nel tray/menu bar quando e' disponibile. */
-        if (ctx->tray_icon != NULL && gtk_status_icon_is_embedded(ctx->tray_icon))
+        if (ctx->space_timer || (ctx->tray_icon != NULL && gtk_status_icon_is_embedded(ctx->tray_icon)))
             return G_SOURCE_REMOVE;
         gtk_main_quit();
     }
@@ -603,11 +643,11 @@ static void setup_tray(AppCtx *ctx)
     item = gtk_menu_item_new_with_label("Browse notes");
     g_signal_connect(item, "activate", G_CALLBACK(on_tray_browse), ctx);
     gtk_menu_shell_append(GTK_MENU_SHELL(ctx->tray_menu), item);
-    item = gtk_menu_item_new_with_label("Search notes    Ctrl+Shift+F9");
+    item = gtk_menu_item_new_with_label("Search notes    Ctrl+Shift+Space, Space");
     g_signal_connect_swapped(item, "activate", G_CALLBACK(on_search_notes), ctx);
     gtk_menu_shell_append(GTK_MENU_SHELL(ctx->tray_menu), item);
 
-    item = gtk_menu_item_new_with_label("New note    Ctrl+Shift+F8");
+    item = gtk_menu_item_new_with_label("New note    Ctrl+Shift+Space");
     g_signal_connect(item, "activate", G_CALLBACK(on_tray_new), ctx);
     gtk_menu_shell_append(GTK_MENU_SHELL(ctx->tray_menu), item);
 
@@ -638,7 +678,7 @@ static void setup_tray(AppCtx *ctx)
     g_object_unref(pixbuf);
     gtk_status_icon_set_tooltip_text(
         ctx->tray_icon,
-        "Jotilla - last note, double-click for explorer\nCtrl+Shift+F8 New note  |  Ctrl+Shift+F9 Search");
+        "Jotilla - last note, double-click for explorer\nHold Ctrl+Shift and tap Space once for a note, twice to search");
     gtk_status_icon_set_visible(ctx->tray_icon, TRUE);
     g_signal_connect(ctx->tray_icon, "activate",
                      G_CALLBACK(on_tray_activate), ctx);
@@ -665,6 +705,7 @@ static gboolean on_terminate_signal(gpointer data)
 static void teardown(AppCtx *ctx, GApplication *gapp)
 {
     platform_hotkey_uninstall();
+    g_clear_handle_id(&ctx->space_timer, g_source_remove);
 
     if (ctx->tray_icon != NULL) {
         gtk_status_icon_set_visible(ctx->tray_icon, FALSE);
@@ -777,8 +818,10 @@ int main(int argc, char **argv)
     char *config_dir = NULL;
     gboolean self_test = FALSE;
     gboolean smoke_test = FALSE, search = FALSE, startup = FALSE, create = FALSE;
+    gboolean shortcut = FALSE;
     GError *err = NULL;
     GOptionEntry entries[] = {
+        {"shortcut", 0, 0, G_OPTION_ARG_NONE, &shortcut, "Tap once to create a note or twice to search", NULL},
         {"search", 0, 0, G_OPTION_ARG_NONE, &search, "Search all notes", NULL},
         {"new", 0, 0, G_OPTION_ARG_NONE, &create, "Create a note at the pointer", NULL},
         {"startup", 0, 0, G_OPTION_ARG_NONE, &startup, "Restore the session at sign-in", NULL},
@@ -821,10 +864,11 @@ int main(int argc, char **argv)
         g_free(app_id);
     }
     g_signal_connect(gapp, "activate", G_CALLBACK(on_app_activate), &ctx);
-    GSimpleAction *find = g_simple_action_new("search", NULL);
-    g_signal_connect(find, "activate", G_CALLBACK(activate_search), &ctx);
-    g_action_map_add_action(G_ACTION_MAP(gapp), G_ACTION(find));
-    g_object_unref(find);
+    static const GActionEntry actions[] = {
+        { .name = "search", .activate = activate_desktop },
+        { .name = "shortcut", .activate = activate_desktop }
+    };
+    g_action_map_add_action_entries(G_ACTION_MAP(gapp), actions, G_N_ELEMENTS(actions), &ctx);
 
     if (!g_application_register(gapp, NULL, &err)) {
         g_printerr("Cannot register Jotilla: %s\n", err->message);
@@ -837,6 +881,7 @@ int main(int argc, char **argv)
 
     if (g_application_get_is_remote(gapp)) {
         if (search) g_action_group_activate_action(G_ACTION_GROUP(gapp), "search", NULL);
+        else if (shortcut) g_action_group_activate_action(G_ACTION_GROUP(gapp), "shortcut", NULL);
         else if (!startup) g_application_activate(gapp);
         GDBusConnection *bus = g_application_get_dbus_connection(gapp);
         if (bus) g_dbus_connection_flush_sync(bus, NULL, NULL);
@@ -872,6 +917,7 @@ int main(int argc, char **argv)
     }
     ctx.restoring = FALSE;
     if (search) on_search_notes(&ctx);
+    else if (shortcut) on_space(&ctx);
     else if (create) on_hotkey_new_note(&ctx);
     else if (!startup && !ctx.note_windows->len) {
         if (ctx.store->notes->len) on_recall_note(&ctx);
@@ -884,7 +930,7 @@ int main(int argc, char **argv)
     g_unix_signal_add(SIGINT, on_terminate_signal, &ctx);
 
     setup_tray(&ctx);
-    platform_hotkey_install(on_hotkey_new_note, on_search_notes, &ctx);
+    platform_hotkey_install(on_space, on_hotkey_new_note, &ctx);
 
     if (smoke_test) {
         on_show_archive(&ctx);

@@ -6,6 +6,7 @@
 #endif
 #if defined(GDK_WINDOWING_X11)
 #include <gdk/gdkx.h>
+#include <X11/XKBlib.h>
 #include <X11/keysym.h>
 #endif
 
@@ -77,18 +78,17 @@ void platform_set_sticky(GtkWidget *window, gboolean sticky)
         gtk_window_unstick(GTK_WINDOW(window));
 }
 
-/* Keep printable keys free for AltGr. Never replace the process's X error
-   handler: failed grabs are scoped to this display and shortcut. */
+/* Keep AltGr combinations free. Scope failed grabs to this display. */
 #if defined(GDK_WINDOWING_X11)
 static struct {
     KeySym symbol;
     unsigned modifiers;
     KeyCode code;
+    gboolean down;
     PlatformHotkeyFunc activate;
 } shortcuts[] = {
-    { XK_F8, ControlMask | ShiftMask, 0, NULL },
-    { XK_F9, ControlMask | ShiftMask, 0, NULL },
-    { XK_KP_Add, ControlMask | Mod1Mask, 0, NULL }
+    { XK_space, ControlMask | ShiftMask, 0, FALSE, NULL },
+    { XK_KP_Add, ControlMask | Mod1Mask, 0, FALSE, NULL }
 };
 
 static const unsigned locks[] = { 0, LockMask, Mod2Mask, LockMask | Mod2Mask };
@@ -98,11 +98,20 @@ static GdkFilterReturn hotkey_filter(GdkXEvent *raw, GdkEvent *event, gpointer d
 {
     XEvent *xev = (XEvent *)raw;
     (void)event;
-    if (xev->type != KeyPress) return GDK_FILTER_CONTINUE;
+    if (xev->type != KeyPress && xev->type != KeyRelease) return GDK_FILTER_CONTINUE;
     unsigned state = xev->xkey.state & ~(LockMask | Mod2Mask);
     for (guint i = 0; i < G_N_ELEMENTS(shortcuts); ++i) {
-        if (xev->xkey.keycode == shortcuts[i].code && state == shortcuts[i].modifiers) {
-            shortcuts[i].activate(data);
+        if (xev->xkey.keycode != shortcuts[i].code) continue;
+        if (xev->type == KeyRelease) {
+            if (!shortcuts[i].down) return GDK_FILTER_CONTINUE;
+            shortcuts[i].down = FALSE;
+            return GDK_FILTER_REMOVE;
+        }
+        if (state == shortcuts[i].modifiers) {
+            if (!shortcuts[i].down) {
+                shortcuts[i].down = TRUE;
+                shortcuts[i].activate(data);
+            }
             return GDK_FILTER_REMOVE;
         }
     }
@@ -110,17 +119,19 @@ static GdkFilterReturn hotkey_filter(GdkXEvent *raw, GdkEvent *event, gpointer d
 }
 #endif
 
-void platform_hotkey_install(PlatformHotkeyFunc create, PlatformHotkeyFunc search, gpointer data)
+void platform_hotkey_install(PlatformHotkeyFunc space, PlatformHotkeyFunc keypad, gpointer data)
 {
 #if defined(GDK_WINDOWING_X11)
     GdkDisplay *display = gdk_display_get_default();
     if (!GDK_IS_X11_DISPLAY(display)) return;
     Display *x = GDK_DISPLAY_XDISPLAY(display);
+    /* With detectable repeat, only a physical key-up ends a tap. */
+    XkbSetDetectableAutoRepeat(x, True, NULL);
     for (guint i = 0; i < G_N_ELEMENTS(shortcuts); ++i) {
         KeyCode code = XKeysymToKeycode(x, shortcuts[i].symbol);
         if (!code) continue;
         shortcuts[i].code = code;
-        shortcuts[i].activate = i == 1 ? search : create;
+        shortcuts[i].activate = shortcuts[i].symbol == XK_space ? space : keypad;
         gdk_x11_display_error_trap_push(display);
         for (guint j = 0; j < G_N_ELEMENTS(locks); ++j)
             XGrabKey(x, code, shortcuts[i].modifiers | locks[j], DefaultRootWindow(x),
@@ -146,6 +157,7 @@ void platform_hotkey_uninstall(void)
             XUngrabKey(x, shortcuts[i].code, shortcuts[i].modifiers | locks[j],
                        DefaultRootWindow(x));
         shortcuts[i].code = 0;
+        shortcuts[i].down = FALSE;
     }
 #endif
 }

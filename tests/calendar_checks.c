@@ -203,7 +203,12 @@ static void shortcut_checks(void) {
         HWND browser=thread_window(L"Jotilla.Archive",NULL);
         int count=note_count();
         SendMessageW(browser,WM_COMMAND,10,0);
-        SendMessageW(controller,WM_HOTKEY,HOTKEY_SEARCH,0);
+        SendMessageW(controller,WM_HOTKEY,HOTKEY_SPACE,0);
+        require(note_count()==count && !IsWindowVisible(GetDlgItem(browser,2)),
+                "first Space leaves the calendar and notes untouched");
+        SendMessageW(controller,WM_HOTKEY,HOTKEY_SPACE,0);
+        SendMessageW(controller,WM_TIMER,SHORTCUT_TIMER,0);
+        pump(DOUBLE_SPACE_MS+75);
         require(GetFocus()==GetDlgItem(browser,3) && IsWindowVisible(GetDlgItem(browser,2)) && note_count()==count,
                 "global search leaves the calendar and focuses the explorer without creating a note");
         SetDlgItemTextW(browser,3,L"Alpha beta");

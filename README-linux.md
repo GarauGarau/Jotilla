@@ -4,7 +4,7 @@ The [Linux branch](https://github.com/GarauGarau/Jotilla/tree/linux) builds a na
 
 ## Install or run the preview
 
-Get the x86-64 [1.11.0 downloads and SHA-256 checksums](https://github.com/GarauGarau/Jotilla/releases/tag/v1.11.0). Both editions were built on Ubuntu 24.04 and use system GTK 3 libraries.
+Get the x86-64 [1.11.1 downloads and SHA-256 checksums](https://github.com/GarauGarau/Jotilla/releases/tag/v1.11.1). Both editions were built on Ubuntu 24.04 and use system GTK 3 libraries.
 
 For the Debian package, run the following in your download directory. You can also use Ubuntu's software installer.
 
@@ -26,12 +26,12 @@ Keep `portable.flag` beside the executable. Jotilla then stores notes in the adj
 
 | Action | X11 shortcut | Desktop command |
 |---|---|---|
-| New note | Ctrl + Shift + F8 | `jotilla --new` |
-| Search all notes | Ctrl + Shift + F9 | `jotilla --search` |
+| New note | Ctrl + Shift + Space | `jotilla --new` |
+| Search all notes | Ctrl + Shift + Space, Space | `jotilla --search` |
 
-On X11 the shortcuts work while Jotilla is running. Ctrl + Alt + Numpad Add also creates a note. Where the desktop supports XEmbed, use the tray icon to recall the last note, double-click to browse or right-click for startup options.
+Hold Ctrl and Shift and tap Space once for a note, twice within 300 ms to search without creating a note. On X11 the shortcuts work while Jotilla is running. Ctrl + Alt + Numpad Add also creates a note. Where the desktop supports XEmbed, use the tray icon to recall the last note, double-click to browse or right-click for startup options.
 
-On native Wayland, assign the commands above to shortcuts in your desktop settings. For a portable copy, use the absolute path to the executable. Jotilla forwards these requests to the running instance through D-Bus. The compositor controls placement and always-on-top behavior. The X11 tray icon and global key grabs are unavailable on native Wayland.
+On native Wayland, bind Ctrl + Shift + Space to `jotilla --shortcut` in your desktop settings. Disable key repeat for this binding if your compositor offers it. The two direct commands in the table are also available. For a portable copy, use the absolute path to the executable. Jotilla forwards these requests to the running instance through D-Bus. The compositor controls placement and always-on-top behavior. The X11 tray icon and global key grabs are unavailable on native Wayland.
 
 Inside a note use Ctrl + E for the explorer, Ctrl + Shift + F for search, Ctrl + T for tags and Ctrl + S to save. Type a query in search and press Enter to open the first match. Press F5 in the explorer to reload external changes.
 

@@ -32,6 +32,9 @@
     <name>Jotilla contributors</name>
   </developer>
   <releases>
+    <release version="1.11.1" date="2026-12-12">
+      <description><p>Hold Ctrl and Shift, then tap Space once for a note or twice to search.</p></description>
+    </release>
     <release version="1.11.0" date="2026-12-12">
       <description><p>Search all notes from the desktop and switch between assigned dates and last edits.</p></description>
     </release>
