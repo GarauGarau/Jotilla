@@ -8,6 +8,7 @@
 - (NSInteger)hit:(NSPoint)point;
 @end
 @interface JNApp (Tests)
+- (void)spacePressed:(BOOL)down atTime:(NSTimeInterval)time;
 - (void)installMenu;
 - (void)screenChanged:(NSNotification *)notification;
 - (void)restore;
@@ -178,14 +179,14 @@ static void scrollingAndRecallChecks(void) {
     hiddenScrollChecks(note); capture(note.window.contentView,@"scrolling-no-bars.png");
     answerAlert(@"OK",nil); [note toggleScrolling:nil]; check(note.scrolling,"overflow blocks disabling scrolling without losing text");
     [note fold:nil]; [note fold:nil]; hiddenScrollChecks(note);
-    [note showAtPointer:NO activate:YES];
+    [note showAtPoint:NULL activate:YES];
     check([app flush:&error],"save recent identity, long note and scrolling default");
     [note close]; pump(0.1); check(!app.notes[identifier],"close recent note into archive");
     app.store.preferences[@"last_note"]=identifier;
     [app recallNote:nil]; note=app.notes[identifier];
     check(note && note.window.visible && note.scrolling && [note.editor.string isEqual:longText],"recall reopens same archived long note");
     [other detach]; [app.notes removeObjectForKey:other.record.identifier];
-    [note showAtPointer:NO activate:YES]; check([app flush:&error],"persist recent note before reload");
+    [note showAtPoint:NULL activate:YES]; check([app flush:&error],"persist recent note before reload");
     [note detach]; [app.notes removeAllObjects];
     check([app.store reload:&error],"read settings back from disk");
     [app restore]; note=app.notes[identifier];
@@ -195,7 +196,7 @@ static void scrollingAndRecallChecks(void) {
     [app newNote:nil]; JNNote *fresh=nil;
     for(JNNote *candidate in app.notes.allValues) if(candidate!=note) fresh=candidate;
     check(fresh.scrolling,"new note inherits reloaded default");
-    [note showAtPointer:NO activate:YES]; [note fold:nil]; [note.window orderOut:nil];
+    [note showAtPoint:NULL activate:YES]; [note fold:nil]; [note.window orderOut:nil];
     NSUInteger count=app.notes.count; [app installMenu];
     NSStatusItem *status=[app valueForKey:@"status"]; [status.button performClick:nil];
     check(!note.window.visible,"single status click waits for double-click interval");
@@ -261,9 +262,20 @@ int main(void) { @autoreleasepool {
     check(app.store!=nil,"isolated UI archive");
     check(JNWrite([NSData data],[root URLByAppendingPathComponent:@"legacy-empty.txt"],&error),"legacy empty note fixture");
     check([app.store reload:&error],"reload archive containing legacy empty note");
-    [app newNote:nil];
+    [app spacePressed:YES atTime:1.0];
+    [app spacePressed:YES atTime:1.1];
+    check(!app.notes.count && ![app valueForKey:@"browser"],"held Space waits without auto-repeating or opening search");
+    pump(0.45);
+    [app spacePressed:YES atTime:1.5];
+    [app spacePressed:NO atTime:1.6];
+    check(app.notes.count==1 && ![app valueForKey:@"spaceTimer"],"a held shortcut creates exactly one note");
     JNNote *note=app.notes.allValues.firstObject;
-    [app browse:nil];
+    [app spacePressed:YES atTime:2.0]; [app spacePressed:NO atTime:2.04];
+    [app spacePressed:YES atTime:2.14]; [app spacePressed:NO atTime:2.18];
+    pump(0.45);
+    JNBrowser *finder=[app valueForKey:@"browser"];
+    check(finder.window.keyWindow && [[finder valueForKey:@"search"] currentEditor] && app.notes.count==1,
+          "double Space focuses search without creating another note");
     check([[[app valueForKey:@"browser"] valueForKey:@"results"] count]==0,"fresh and legacy empty notes do not appear in explorer");
     answerAlert(@"Save",^(NSWindow *w){ ((NSTextField *)w.initialFirstResponder).stringValue=@"Title only"; }); [note rename:nil];
     check([note flush:&error] && app.store.records.count==1,"title alone is enough to save a note");
@@ -272,7 +284,7 @@ int main(void) { @autoreleasepool {
     check([note flush:&error] && app.store.records.count==0,"cleared title with empty body removes archive entry");
     check([[[app valueForKey:@"browser"] valueForKey:@"results"] count]==0,"cleared note disappears immediately from explorer");
     answerAlert(@"Save",^(NSWindow *w){ ((NSTextField *)w.initialFirstResponder).stringValue=@""; }); [note rename:nil];
-    [note showAtPointer:NO activate:YES];
+    [note showAtPoint:NULL activate:YES];
     [note.editor insertText:@"First native note\nCaffè 🌿" replacementRange:NSMakeRange(0,0)];
     check([note flush:&error],"editor saves typed text"); check(app.store.records.count==1,"typed note enters archive");
     [app browse:nil]; pump(0.5);
@@ -300,7 +312,7 @@ int main(void) { @autoreleasepool {
     [note.window makeKeyAndOrderFront:nil]; [note.window makeFirstResponder:note.editor];
     check([NSApp.mainMenu performKeyEquivalent:key(note.window,@"f",3,NSEventModifierFlagCommand)],"Command F dispatches search");
     check([browser.window.firstResponder isKindOfClass:NSTextView.class],"search receives text focus");
-    [note showAtPointer:NO activate:YES];
+    [note showAtPoint:NULL activate:YES];
     for(NSInteger style=1;style<=4;++style) {
         note.editor.selectedRange=NSMakeRange(0,5); [note.editor.undoManager removeAllActions];
         NSAttributedString *before=[note.editor.textStorage copy]; [note format:command(style)];
@@ -347,7 +359,7 @@ int main(void) { @autoreleasepool {
     [note rename:nil]; check([note.record.title isEqual:@"Renamed"],"rename dialog saves title");
     answerAlert(@"Cancel",nil); [note rename:nil]; check([note.record.title isEqual:@"Renamed"],"rename cancellation");
     answerAlert(@"Save",^(NSWindow *w){ NSTokenField *field=(NSTokenField *)findView(w.contentView,NSTokenField.class); field.objectValue=@[@"Work",@"café"]; });
-    [note showAtPointer:NO activate:YES]; check([NSApp.mainMenu performKeyEquivalent:key(note.window,@"t",17,NSEventModifierFlagCommand)],"Command T opens tags"); check([note.record.tags isEqual:@"café;work"],"tag dialog normalizes tokens");
+    [note showAtPoint:NULL activate:YES]; check([NSApp.mainMenu performKeyEquivalent:key(note.window,@"t",17,NSEventModifierFlagCommand)],"Command T opens tags"); check([note.record.tags isEqual:@"café;work"],"tag dialog normalizes tokens");
     note.editor.selectedRange=NSMakeRange(0,0); JNPalette *picker=[[JNPalette alloc] initWithNote:note]; [picker showAtPoint:NSMakePoint(500,500)]; pump(0.15); capture(picker.window.contentView,@"palette.png");
     NSInteger initial=picker.palette; [picker step:1]; [picker step:-1]; check(picker.palette==initial,"palette left/right navigation");
     for(NSInteger p=0;p<POPULAR_PALETTE_COUNT;++p) { NSInteger palette=picker.palette; check(palette>=3 && palette<PALETTE_COUNT,"all popular palettes reachable");
@@ -363,7 +375,7 @@ int main(void) { @autoreleasepool {
     check([note flush:&error],"rich edits save"); struct stat txtBefore,txtAfter; NSURL *txt=[app.store URLFor:note.record extension:@"txt"]; stat(txt.fileSystemRepresentation,&txtBefore);
     note.editor.selectedRange=NSMakeRange(0,1); [note format:command(3)]; check([note flush:&error],"format-only save"); stat(txt.fileSystemRepresentation,&txtAfter); check(txtBefore.st_ino==txtAfter.st_ino,"format-only save leaves TXT unchanged");
     answerAlert(@"Save",^(NSWindow *w){ NSDatePicker *date=(NSDatePicker *)findView(w.contentView,NSDatePicker.class); date.dateValue=[[[NSCalendar alloc] initWithCalendarIdentifier:NSCalendarIdentifierGregorian] dateFromComponents:({ NSDateComponents *c=[NSDateComponents new]; c.year=2028;c.month=2;c.day=29;c; })]; });
-    [note showAtPointer:NO activate:YES]; check([NSApp.mainMenu performKeyEquivalent:key(note.window,@"d",2,NSEventModifierFlagCommand)],"Command D opens date picker"); check(note.record.day==20280229,"day picker assigns leap day"); check([note flush:&error],"calendar date saves");
+    [note showAtPoint:NULL activate:YES]; check([NSApp.mainMenu performKeyEquivalent:key(note.window,@"d",2,NSEventModifierFlagCommand)],"Command D opens date picker"); check(note.record.day==20280229,"day picker assigns leap day"); check([note flush:&error],"calendar date saves");
     [app browse:nil]; [browser toggleCalendar:nil]; pump(0.1); JNCalendar *calendar=[browser valueForKey:@"calendar"]; calendar.year=2028; check(calendar.accessibilityChildren.count==366,"calendar exposes every leap-year day to accessibility"); capture(browser.window.contentView,@"calendar.png");
     NSSegmentedControl *source=[browser valueForKey:@"dateSource"];
     check(!source.hidden && [calendar.counts[@20280229] integerValue]==1,"assigned day is the default calendar source");
@@ -400,7 +412,7 @@ int main(void) { @autoreleasepool {
     [dayTable keyDown:key(dayTable.window,@"",53,0)]; NSDate *closeDeadline=[NSDate dateWithTimeIntervalSinceNow:2]; while(dayPopover.shown && closeDeadline.timeIntervalSinceNow>0) pump(0.02); check(!dayPopover.shown,"day list Escape returns to calendar");
     [browser chooseDay:20280229 rect:[calendar cell:20280229]]; dayTable=[browser valueForKey:@"dayTable"];
     [dayTable keyDown:key(dayTable.window,@"\r",36,0)]; check(![[browser valueForKey:@"dayPopover"] isShown],"day list Enter opens note and closes list");
-    [note showAtPointer:NO activate:YES]; note.editor.selectedRange=NSMakeRange(0,1);
+    [note showAtPoint:NULL activate:YES]; note.editor.selectedRange=NSMakeRange(0,1);
     for(NSString *shortcut in @[@"b",@"i",@"u",@"X",@"-",@"+"]) check([NSApp.mainMenu performKeyEquivalent:key(note.window,shortcut,0,NSEventModifierFlagCommand|([shortcut isEqual:@"X"]?NSEventModifierFlagShift:0))],"format keyboard shortcut dispatches");
     check([NSApp.mainMenu performKeyEquivalent:key(note.window,@"s",1,NSEventModifierFlagCommand)],"Command S saves all notes");
     NSString *saved=[note.editor.string copy]; JNRecord *record=note.record; [note close]; pump(0.05);
@@ -419,7 +431,7 @@ int main(void) { @autoreleasepool {
     collection.selectionIndexPaths=[NSSet setWithObject:[NSIndexPath indexPathForItem:secondIndex inSection:0]];
     answerAlert(@"Cancel",nil); [browser trashSelected:nil]; check([app.store.records containsObject:second.record],"delete cancellation retains note");
     answerAlert(@"Move to Trash",nil); [browser trashSelected:nil]; check(![app.store.records containsObject:second.record],"confirmed deletion removes selected note");
-    [note showAtPointer:NO activate:YES]; check([NSApp.mainMenu performKeyEquivalent:key(note.window,@"p",35,NSEventModifierFlagCommand)],"Command P opens color wheel");
+    [note showAtPoint:NULL activate:YES]; check([NSApp.mainMenu performKeyEquivalent:key(note.window,@"p",35,NSEventModifierFlagCommand)],"Command P opens color wheel");
     JNPalette *keyboardPicker=[note valueForKey:@"picker"]; NSView *keyboardWheel=[keyboardPicker valueForKey:@"wheel"]; NSInteger keyboardPalette=keyboardPicker.palette;
     [keyboardWheel keyDown:key(keyboardPicker.window,@"",124,0)]; check(keyboardPicker.palette!=keyboardPalette,"wheel Right key changes palette");
     [keyboardWheel keyDown:key(keyboardPicker.window,@"",123,0)]; check(keyboardPicker.palette==keyboardPalette,"wheel Left key restores palette");
@@ -430,7 +442,7 @@ int main(void) { @autoreleasepool {
     [keyboardWheel keyDown:key(keyboardPicker.window,@"",53,0)]; check(!keyboardPicker.window.visible,"wheel Escape dismisses");
     check([note flush:&error],"flush before external reload");
     check(JNWrite([@"External edit\n" dataUsingEncoding:NSUTF8StringEncoding],[app.store URLFor:note.record extension:@"txt"],&error),"simulate external edit for reload shortcut");
-    NSString *reloadedID=note.record.identifier; [note showAtPointer:NO activate:YES];
+    NSString *reloadedID=note.record.identifier; [note showAtPoint:NULL activate:YES];
     check([NSApp.mainMenu performKeyEquivalent:key(note.window,@"r",15,NSEventModifierFlagCommand)],"Command R reloads external edits");
     check([app.notes[reloadedID].editor.string isEqual:@"External edit\n"],"reload prefers changed TXT over stale RTF");
     for(JNNote *n in app.notes.allValues) { [n detach]; }

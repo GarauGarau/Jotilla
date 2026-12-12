@@ -304,9 +304,9 @@ NSRect JNConstrainFrame(NSRect frame, NSRect visible) {
     if (ok) { BOOL changed = _dirty; _dirty = _contentDirty = _formatDirty = _layoutDirty = NO; [self applyTheme]; if (changed) [self.app changedRecord:_record]; }
     return ok;
 }
-- (void)showAtPointer:(BOOL)pointer activate:(BOOL)activate {
-    if (pointer) {
-        NSPoint mouse = NSEvent.mouseLocation; NSRect f = self.window.frame;
+- (void)showAtPoint:(const NSPoint *)point activate:(BOOL)activate {
+    if (point) {
+        NSPoint mouse = *point; NSRect f = self.window.frame;
         NSScreen *screen = NSScreen.mainScreen;
         for (NSScreen *candidate in NSScreen.screens) if (NSPointInRect(mouse,candidate.frame)) { screen = candidate; break; }
         NSRect v = screen.visibleFrame;

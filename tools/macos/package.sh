@@ -32,7 +32,8 @@ to your user preferences. Keep the app and archive together when moving drives.
 You can also use --portable --archive PATH. Do not store notes inside Jotilla.app.
 Back up the entire archive, including RTF and notes.ini. Test a copy of your data.
 
-Control+Option+Command+N creates a note. Control+Option+Command+F searches all notes.
+Hold Control+Shift and tap Space once to create a note at the pointer.
+Tap Space twice within 300 ms while holding Control+Shift to search all notes.
 Switch the calendar between Assigned and Edited to see scheduled days or the last text edit.
 In the app: Command+N new note,
 Command+E explorer, Command+F search, Command+T tags, Command+D date,

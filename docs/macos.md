@@ -10,7 +10,7 @@ on both Apple Silicon and Intel with macOS 15 in GitHub Actions. Installed-login
 sessions, physical display changes and clean-machine installation still need
 manual release validation.
 
-[Download the universal Mac app and installer](https://github.com/GarauGarau/Jotilla/releases/tag/v1.11.0).
+[Download the universal Mac app and installer](https://github.com/GarauGarau/Jotilla/releases/tag/v1.11.1).
 
 ## Build on a Mac
 
@@ -148,8 +148,9 @@ coordinates. Note state, palette indices, tags and calendar dates are shared.
 
 ## Native controls
 
-Use **Control+Option+Command+N** to create a note at the pointer or
-**Control+Option+Command+F** to search all notes from any app.
+Hold **Control + Shift** and tap **Space** once for a note at the pointer.
+Tap **Space** twice within 300 ms while holding both modifiers to search all
+notes from any app. Holding Space down counts as one press.
 Press Return in search to open the first result, even while filtering is in progress.
 Opening Jotilla with all saved notes closed recalls the last note or shows the
 explorer. Starting at login leaves closed notes in the archive.
@@ -208,7 +209,7 @@ in the validation report; automated tests are not a substitute for those runs.
 
 The `macos` branch is published on the public repository and tracks
 `origin/macos`. The default `windows` branch contains the Windows version. The
-`v1.11.0` release provides the universal portable app, PKG installer and
+`v1.11.1` release provides the universal portable app, PKG installer and
 SHA-256 checksums built from the tagged commit.
 
 Clone it directly:

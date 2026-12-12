@@ -19,20 +19,26 @@ static NSImage *statusIcon(void) {
     image.template=YES; image.accessibilityDescription=@"Jotilla notes"; return image;
 }
 
+@interface JNApp ()
+- (void)spacePressed:(BOOL)down atTime:(NSTimeInterval)time;
+@end
+
 static OSStatus hotkey(EventHandlerCallRef handler, EventRef event, void *context) {
     EventHotKeyID key;
     if (GetEventParameter(event,kEventParamDirectObject,typeEventHotKeyID,NULL,sizeof(key),NULL,&key)!=noErr ||
-        key.signature!=0x4a6f746c) return CallNextEventHandler(handler,event);
+        key.signature!=0x4a6f746c || key.id!=1) return CallNextEventHandler(handler,event);
     JNApp *app = (__bridge JNApp *)context;
-    if (key.id==1) [app newNote:@"pointer"];
-    else if (key.id==2) [app search:nil];
-    else return CallNextEventHandler(handler,event);
+    [app spacePressed:GetEventKind(event)==kEventHotKeyPressed atTime:GetEventTime(event)];
     return noErr;
 }
 @implementation JNApp {
     NSStatusItem *_status;
     JNBrowser *_browser;
-    EventHotKeyRef _hotkey, _searchHotkey;
+    EventHotKeyRef _hotkey;
+    NSTimer *_spaceTimer;
+    NSTimeInterval _spaceTime;
+    NSPoint _spaceOrigin;
+    BOOL _spaceHeld;
     EventHandlerRef _handler;
     BOOL _launched, _quitting;
     NSURL *_configuration;
@@ -115,13 +121,10 @@ static OSStatus hotkey(EventHandlerCallRef handler, EventRef event, void *contex
     self.store=[[JNStore alloc] initWithDirectory:directory error:&error];
     if (!self.store) { JNError(error); [NSApp terminate:nil]; return; }
     [self installMenu];
-    EventTypeSpec spec={kEventClassKeyboard,kEventHotKeyPressed};
-    OSStatus status=InstallEventHandler(GetApplicationEventTarget(),hotkey,1,&spec,(__bridge void *)self,&_handler);
-    if (status==noErr) {
-        RegisterEventHotKey(kVK_ANSI_N,controlKey|optionKey|cmdKey,(EventHotKeyID){0x4a6f746c,1},GetApplicationEventTarget(),0,&_hotkey);
-        RegisterEventHotKey(kVK_ANSI_F,controlKey|optionKey|cmdKey,(EventHotKeyID){0x4a6f746c,2},GetApplicationEventTarget(),0,&_searchHotkey);
-    }
-    if (!_hotkey || !_searchHotkey) NSLog(@"Jotilla: a global shortcut is unavailable. Use the menu bar item.");
+    EventTypeSpec events[]={{kEventClassKeyboard,kEventHotKeyPressed},{kEventClassKeyboard,kEventHotKeyReleased}};
+    if (InstallEventHandler(GetApplicationEventTarget(),hotkey,2,events,(__bridge void *)self,&_handler)==noErr)
+        RegisterEventHotKey(kVK_Space,controlKey|shiftKey,(EventHotKeyID){0x4a6f746c,1},GetApplicationEventTarget(),0,&_hotkey);
+    if (!_hotkey) NSLog(@"Jotilla: Control+Shift+Space is unavailable. Use the menu bar item.");
     /* Restoring an existing session never activates the app or creates a note. */
     [self restore]; _launched=YES;
     if (!self.startup && !self.notes.count) {
@@ -165,7 +168,7 @@ static OSStatus hotkey(EventHandlerCallRef handler, EventRef event, void *contex
     _status=[NSStatusBar.systemStatusBar statusItemWithLength:NSSquareStatusItemLength];
     _status.autosaveName=@"JotilaMenuBar"; _status.visible=YES; /* Stable menu-bar position preference. */
     _status.button.title=@""; _status.button.image=statusIcon(); _status.button.imagePosition=NSImageOnly;
-    _status.button.toolTip=@"Jotilla — last note, double-click for explorer\n⌃⌥⌘N New note   ⌃⌥⌘F Search"; [_status.button setAccessibilityLabel:@"Jotilla notes"];
+    _status.button.toolTip=@"Jotilla — last note, double-click for explorer\nHold ⌃⇧ and tap Space once for a note, twice to search"; [_status.button setAccessibilityLabel:@"Jotilla notes"];
     NSMenu *tray=[file copy]; [tray addItem:NSMenuItem.separatorItem]; [tray addItemWithTitle:@"Quit Jotilla" action:@selector(terminate:) keyEquivalent:@"q"]; _tray=tray;
     _status.button.target=self; _status.button.action=@selector(statusClicked:); [_status.button sendActionOn:NSEventMaskLeftMouseUp|NSEventMaskRightMouseUp];
 }
@@ -202,7 +205,7 @@ static OSStatus hotkey(EventHandlerCallRef handler, EventRef event, void *contex
     else if (item.tag==9) [note rename:nil];
     else [note fold:nil];
 }
-- (void)newNote:(id)sender {
+- (void)createNoteAt:(const NSPoint *)point {
     if (!self.store) return;
     JNRecord *record=[self.store newRecord];
     record.settings[@"palette"]=@(_sessionPalette).stringValue;
@@ -211,7 +214,28 @@ static OSStatus hotkey(EventHandlerCallRef handler, EventRef event, void *contex
     if (!note) { JNError(error); return; }
     self.notes[record.identifier]=note;
     if(_shuffle) --_colorsLeft; else { _nextColor=(_nextColor+1)%PALETTE_SIZES[_sessionPalette]; self.store.preferences[@"next_color"]=@(_nextColor).stringValue; }
-    [note showAtPointer:[sender isKindOfClass:NSString.class] activate:YES];
+    [note showAtPoint:point activate:YES];
+}
+- (void)newNote:(id)sender { (void)sender; [self createNoteAt:NULL]; }
+- (void)spacePressed:(BOOL)down atTime:(NSTimeInterval)time {
+    static const NSTimeInterval interval=0.300;
+    if (!down) { _spaceHeld=NO; return; }
+    if (_spaceHeld) return;
+    _spaceHeld=YES;
+    if (_spaceTimer) {
+        [_spaceTimer invalidate]; _spaceTimer=nil;
+        if (time-_spaceTime<=interval) { [self search:nil]; return; }
+        [self createNoteAt:&_spaceOrigin];
+    }
+    _spaceOrigin=NSEvent.mouseLocation;
+    _spaceTime=time;
+    __weak JNApp *weakSelf=self;
+    _spaceTimer=[NSTimer scheduledTimerWithTimeInterval:interval repeats:NO block:^(NSTimer *timer) {
+        JNApp *app=weakSelf;
+        if (!app || app->_spaceTimer!=timer) return;
+        app->_spaceTimer=nil;
+        [app createNoteAt:&app->_spaceOrigin];
+    }];
 }
 - (void)rememberNote:(JNNote *)note {
     if (![self.store.preferences[@"last_note"] isEqual:note.record.identifier]) {
@@ -225,7 +249,7 @@ static OSStatus hotkey(EventHandlerCallRef handler, EventRef event, void *contex
     JNNote *note=identifier ? self.notes[identifier] : nil;
     if (note) {
         if (note.collapsed) [note fold:nil];
-        [note showAtPointer:NO activate:YES]; return;
+        [note showAtPoint:NULL activate:YES]; return;
     }
     for (JNRecord *record in self.store.records) if ([record.identifier isEqual:identifier]) {
         [self openRecord:record activate:YES];
@@ -244,7 +268,7 @@ static OSStatus hotkey(EventHandlerCallRef handler, EventRef event, void *contex
         self.notes[record.identifier]=note;
         if (activate) { record.settings[@"open"]=@"1"; if (![self.store saveMetadata:&error]) JNError(error); }
     }
-    [note showAtPointer:NO activate:activate];
+    [note showAtPoint:NULL activate:activate];
 }
 - (void)closeNote:(JNNote *)note {
     /* Retain the controller until the window's close callback has returned. */
@@ -329,7 +353,7 @@ static OSStatus hotkey(EventHandlerCallRef handler, EventRef event, void *contex
 - (void)applicationWillTerminate:(NSNotification *)notification {
     (void)notification; (void)_quitting;
     if (_hotkey) UnregisterEventHotKey(_hotkey);
-    if (_searchHotkey) UnregisterEventHotKey(_searchHotkey);
+    [_spaceTimer invalidate]; _spaceTimer=nil;
     if (_handler) RemoveEventHandler(_handler);
     [NSNotificationCenter.defaultCenter removeObserver:self];
 }

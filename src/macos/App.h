@@ -21,7 +21,7 @@ FOUNDATION_EXPORT NSRect JNConstrainFrame(NSRect frame, NSRect visible);
 - (void)toggleScrolling:(nullable id)sender;
 - (nullable instancetype)initWithRecord:(JNRecord *)record app:(JNApp *)app fresh:(BOOL)fresh error:(NSError * _Nullable * _Nullable)error;
 - (BOOL)flush:(NSError * _Nullable * _Nullable)error;
-- (void)showAtPointer:(BOOL)pointer activate:(BOOL)activate;
+- (void)showAtPoint:(const NSPoint * _Nullable)point activate:(BOOL)activate;
 - (void)fold:(nullable id)sender;
 - (void)tags:(nullable id)sender;
 - (void)chooseDate:(nullable id)sender;

@@ -32,11 +32,13 @@
 #define TEXT_LIMIT (16 * 1024 * 1024)
 #define SAVE_TIMER 1
 #define TRAY_CLICK_TIMER 2
+#define SHORTCUT_TIMER 3
+#define DOUBLE_SPACE_MS 300
 #define TRAY_MESSAGE (WM_APP + 1)
 #define NEW_NOTE_MESSAGE (WM_APP + 2)
 #define NOTE_DATE_MESSAGE (WM_APP + 3)
 #define EXIT_COMMAND 1
-enum { HOTKEY_NEW = 1, HOTKEY_NUMPAD, HOTKEY_SEARCH };
+enum { HOTKEY_SPACE = 1, HOTKEY_NUMPAD, SEARCH_COMMAND };
 #define HOTKEY_MODS (MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT)
 #define NOTE_WIDTH 300
 #define NOTE_HEIGHT 240
@@ -2000,7 +2002,7 @@ static void tray(BOOL add) {
     data.cbSize = sizeof(data); data.hWnd = controller; data.uID = 1;
     data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     data.uCallbackMessage = TRAY_MESSAGE; data.hIcon = app_icon ? app_icon : LoadIconW(NULL, IDI_APPLICATION);
-    wcscpy_s(data.szTip, 128, L"Jotilla - last note; double-click for explorer\nCtrl+Shift+F8 New note  |  Ctrl+Shift+F9 Search");
+    wcscpy_s(data.szTip, 128, L"Jotilla - last note; double-click for explorer\nHold Ctrl+Shift and tap Space once for a note, twice to search");
     Shell_NotifyIconW(add ? NIM_ADD : NIM_DELETE, &data);
 }
 
@@ -2196,19 +2198,41 @@ static void choose_archive(HWND owner) {
     if (copies_left) report_error(controller, L"The new archive is active. Some original files could not be removed and remain in the previous folder as backup copies.");
 }
 
+static void create_at_pointer(const POINT *point) {
+    if (!point || !new_note_at(point))
+        report_error(NULL, L"A new note could not be created at the pointer. Check the notes folder.");
+}
+
 static LRESULT CALLBACK controller_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
     static enum { TRAY_IDLE, TRAY_PENDING, TRAY_DOUBLE } tray_click;
+    static ULONGLONG space_deadline;
+    static POINT space_origin;
     if (taskbar_created && message == taskbar_created) { tray(TRUE); return 0; }
     switch (message) {
     case WM_HOTKEY: {
         POINT point;
-        if (wparam == HOTKEY_SEARCH) {
-            if (browse_notes()) archive_search();
+        ULONGLONG now;
+        if (wparam == HOTKEY_NUMPAD) {
+            create_at_pointer(GetCursorPos(&point) ? &point : NULL);
             return 0;
         }
-        if (wparam != HOTKEY_NEW && wparam != HOTKEY_NUMPAD) return 0;
-        if (!GetCursorPos(&point) || !new_note_at(&point))
-            report_error(NULL, L"A new note could not be created at the pointer. Check the notes folder.");
+        if (wparam != HOTKEY_SPACE) return 0;
+        now = GetTickCount64();
+        if (space_deadline) {
+            BOOL twice = now <= space_deadline;
+            KillTimer(window, SHORTCUT_TIMER);
+            space_deadline = 0;
+            if (twice) {
+                if (browse_notes()) archive_search();
+                return 0;
+            }
+            /* WM_HOTKEY can overtake a due WM_TIMER when the UI is busy. */
+            create_at_pointer(&space_origin);
+        }
+        if (!GetCursorPos(&space_origin)) { create_at_pointer(NULL); return 0; }
+        if (SetTimer(window, SHORTCUT_TIMER, DOUBLE_SPACE_MS, NULL))
+            space_deadline = now + DOUBLE_SPACE_MS;
+        else create_at_pointer(&space_origin);
         return 0;
     }
     case NEW_NOTE_MESSAGE:
@@ -2241,14 +2265,14 @@ static LRESULT CALLBACK controller_proc(HWND window, UINT message, WPARAM wparam
             if (!menu) return 0;
             GetCursorPos(&point);
             AppendMenuW(menu, MF_STRING, CMD_BROWSE, L"Browse notes");
-            AppendMenuW(menu, MF_STRING, NEW_NOTE_MESSAGE, L"New note\tCtrl+Shift+F8");
-            AppendMenuW(menu, MF_STRING, HOTKEY_SEARCH, L"Search notes\tCtrl+Shift+F9");
+            AppendMenuW(menu, MF_STRING, NEW_NOTE_MESSAGE, L"New note\tCtrl+Shift+Space");
+            AppendMenuW(menu, MF_STRING, SEARCH_COMMAND, L"Search notes\tCtrl+Shift+Space, Space");
             AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
             AppendMenuW(menu, MF_STRING, EXIT_COMMAND, L"Exit");
             SetForegroundWindow(window);
             command = (UINT)TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, point.x, point.y, 0, window, NULL);
             if (command == CMD_BROWSE) browse_notes();
-            else if (command == HOTKEY_SEARCH) { if (browse_notes()) archive_search(); }
+            else if (command == SEARCH_COMMAND) { if (browse_notes()) archive_search(); }
             else if (command == NEW_NOTE_MESSAGE) PostMessageW(window, NEW_NOTE_MESSAGE, 0, 0);
             else if (command == EXIT_COMMAND) PostMessageW(window, WM_CLOSE, 0, 0);
             PostMessageW(window, WM_NULL, 0, 0);
@@ -2256,7 +2280,15 @@ static LRESULT CALLBACK controller_proc(HWND window, UINT message, WPARAM wparam
         }
         return 0;
     case WM_TIMER:
-        if (wparam == TRAY_CLICK_TIMER && tray_click == TRAY_PENDING) {
+        if (wparam == SHORTCUT_TIMER && space_deadline) {
+            ULONGLONG now = GetTickCount64();
+            /* A queued tick from a cancelled tap must not finish the next one early. */
+            if (now < space_deadline &&
+                SetTimer(window, SHORTCUT_TIMER, (UINT)(space_deadline-now), NULL)) return 0;
+            KillTimer(window, SHORTCUT_TIMER);
+            space_deadline = 0;
+            create_at_pointer(&space_origin);
+        } else if (wparam == TRAY_CLICK_TIMER && tray_click == TRAY_PENDING) {
             KillTimer(window, TRAY_CLICK_TIMER);
             tray_click = TRAY_IDLE;
             recall_note();
@@ -2275,12 +2307,13 @@ static LRESULT CALLBACK controller_proc(HWND window, UINT message, WPARAM wparam
         end_session(wparam != 0);
         return 0;
     case WM_DESTROY:
+        KillTimer(window, SHORTCUT_TIMER);
+        space_deadline = 0;
         KillTimer(window, TRAY_CLICK_TIMER);
         tray_click = TRAY_IDLE;
         tray(FALSE);
-        UnregisterHotKey(window, HOTKEY_NEW);
+        UnregisterHotKey(window, HOTKEY_SPACE);
         UnregisterHotKey(window, HOTKEY_NUMPAD);
-        UnregisterHotKey(window, HOTKEY_SEARCH);
         PostQuitMessage(0);
         return 0;
     }
@@ -2306,7 +2339,7 @@ int WINAPI wWinMain(_In_ HINSTANCE app, _In_opt_ HINSTANCE previous, _In_ PWSTR 
     MSG message;
     int result;
     BOOL startup = !_wcsicmp(command, L"--startup");
-    BOOL create_key, search_key, has_saved_notes = FALSE;
+    BOOL has_saved_notes = FALSE;
     (void)previous; (void)show;
     instance = app;
     /* Share the established lock so an older release cannot edit concurrently. */
@@ -2348,13 +2381,9 @@ int WINAPI wWinMain(_In_ HINSTANCE app, _In_opt_ HINSTANCE previous, _In_ PWSTR 
     if (!controller) { CloseHandle(mutex); return 1; }
     /* Ctrl+Alt on a printable key also grabs AltGr (e.g. ] and } in Italian).
        Keep the dedicated keypad key, which has no layout-dependent text. */
-    create_key = RegisterHotKey(controller, HOTKEY_NEW, HOTKEY_MODS, VK_F8);
-    search_key = RegisterHotKey(controller, HOTKEY_SEARCH, HOTKEY_MODS, VK_F9);
     RegisterHotKey(controller, HOTKEY_NUMPAD, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_ADD);
-    if (!startup && (!create_key || !search_key))
-        report_error(NULL, !create_key && !search_key ? L"Ctrl+Shift+F8 and Ctrl+Shift+F9 are unavailable. Use the tray menu." :
-            !create_key ? L"Ctrl+Shift+F8 is unavailable. Use New note in the tray menu." :
-                          L"Ctrl+Shift+F9 is unavailable. Use Search notes in the tray menu.");
+    if (!RegisterHotKey(controller, HOTKEY_SPACE, HOTKEY_MODS, VK_SPACE) && !startup)
+        report_error(NULL, L"Ctrl+Shift+Space is unavailable. Use New note or Search notes in the tray menu.");
     taskbar_created = RegisterWindowMessageW(L"TaskbarCreated");
     tray(TRUE);
     startup_restore = startup;

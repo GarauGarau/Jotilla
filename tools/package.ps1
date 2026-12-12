@@ -8,7 +8,8 @@ Copy-Item -LiteralPath (Join-Path $root 'LICENSE') -Destination $stage
 $readme = @'
 Jotilla - Sticky notes, on silicon
 
-Run Jotilla.exe. Ctrl+Shift+F8 creates a note at the pointer. Ctrl+Shift+F9 searches all notes.
+Run Jotilla.exe. Hold Ctrl+Shift and tap Space once for a note at the pointer.
+Tap Space twice within 300 ms while holding Ctrl+Shift to search all notes.
 Single-click the tray icon to recall the last used note; double-click to browse notes.
 Ctrl+Alt+Numpad Add also works. Right-click the tray for New note and Search notes.
 Tray creation keeps the usual staggered position.
